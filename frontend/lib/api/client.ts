@@ -15,7 +15,7 @@ export const JobSchema = z.object({
   model: z.string(),
   language: z.string().nullable(),
   detected_language: z.string().nullable(),
-  status: z.enum(['queued', 'processing', 'done', 'error']),
+  status: z.enum(['pending', 'queued', 'processing', 'done', 'error']),
   progress: z.number(),
   stage: z.enum(['normalizing', 'transcribing', 'diarizing']).nullable(),
   error_message: z.string().nullable(),
@@ -33,6 +33,7 @@ export const ModelSchema = z.object({
   ram_gb: z.number(),
   speed_factor: z.number(),
   role: z.string(),
+  default: z.boolean().default(false),
 })
 
 export type WhisperModel = z.infer<typeof ModelSchema>
@@ -49,7 +50,11 @@ const API_BASE = '/api'
 
 async function parseOrThrow<T>(schema: z.ZodType<T>, res: Response): Promise<T> {
   if (!res.ok) {
-    throw new Error(`API error ${res.status}`)
+    // FastAPI's HTTPException messages are written for the user (in
+    // Spanish), so surface them instead of a bare status code.
+    const body = await res.json().catch(() => null)
+    const detail = body && typeof body.detail === 'string' ? body.detail : null
+    throw new Error(detail ?? `Error del servidor (${res.status})`)
   }
   return schema.parse(await res.json())
 }
@@ -57,6 +62,8 @@ async function parseOrThrow<T>(schema: z.ZodType<T>, res: Response): Promise<T> 
 export type UploadOptions = {
   model?: string
   language?: string | null
+  /** false: the job waits as 'pending' until api.transcribe is called. */
+  start?: boolean
 }
 
 const InitUploadSchema = z.object({
@@ -117,6 +124,7 @@ async function uploadJob(
       size_bytes: file.size,
       model: options.model,
       language: options.language,
+      start: options.start ?? true,
     }),
   })
   const { upload_id, chunk_size, total_parts } = await parseOrThrow(InitUploadSchema, initRes)
@@ -153,6 +161,13 @@ export const api = {
     fetch(`${API_BASE}/models`).then((res) => parseOrThrow(z.array(ModelSchema), res)),
 
   uploadJob,
+
+  transcribe: (id: string, options: { model: string; language: string | null }) =>
+    fetch(`${API_BASE}/jobs/${id}/transcribe`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options),
+    }).then((res) => parseOrThrow(JobSchema, res)),
 
   me: (): Promise<AuthUser | null> =>
     fetch(`${API_BASE}/auth/me`).then((res) => {

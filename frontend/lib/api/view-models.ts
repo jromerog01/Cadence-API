@@ -16,7 +16,10 @@ export type Transcription = {
   duration: string
   language: string
   words: number
-  status: 'listo' | 'procesando' | 'error'
+  status: 'pendiente' | 'listo' | 'procesando' | 'error'
+  model: string
+  languageCode: string | null
+  durationSeconds: number | null
   errorMessage?: string | null
   progress: number
   stage: string | null
@@ -35,6 +38,7 @@ export function formatDuration(totalSeconds: number | null): string {
 function statusOf(job: Job): Transcription['status'] {
   if (job.status === 'done') return 'listo'
   if (job.status === 'error') return 'error'
+  if (job.status === 'pending') return 'pendiente'
   return 'procesando'
 }
 
@@ -54,6 +58,9 @@ export function toViewModel(job: Job): Transcription {
     language: job.detected_language ?? job.language ?? 'Detectando…',
     words,
     status: statusOf(job),
+    model: job.model,
+    languageCode: job.language,
+    durationSeconds: job.duration_seconds,
     errorMessage: job.error_message,
     progress: job.progress,
     stage: job.stage,

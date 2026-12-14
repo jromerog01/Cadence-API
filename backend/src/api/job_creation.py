@@ -4,11 +4,13 @@ from uuid import UUID
 
 from fastapi import HTTPException
 from rq import Queue, Retry
+from rq.job import Job as RQJob
 
 from adapters.ffmpeg_probe import FfmpegAudioProbe
 from adapters.model_catalog import get_enabled_models
 from adapters.postgres_repo import PostgresJobRepository
 from api.schemas import JobOut
+from domain.models import Job
 from worker.tasks import transcribe_job
 
 ALLOWED_EXTENSIONS = {".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav", ".webm", ".mp4"}
@@ -43,10 +45,14 @@ def finalize_job(
     repo: PostgresJobRepository,
     queue: Queue,
     probe: FfmpegAudioProbe,
+    start: bool = True,
 ) -> JobOut:
-    enabled_models = {m.name for m in get_enabled_models()}
-    chosen_model = model or os.environ.get("WHISPER_MODEL", "tiny")
-    if chosen_model not in enabled_models:
+    """Registers an uploaded file as a job. With start=False the job stays
+    'pending' until the user picks a model and calls start_transcription
+    (the web flow); start=True keeps the old upload-and-go behaviour that
+    the iOS app and API clients rely on."""
+    chosen_model = model or default_model()
+    if chosen_model not in enabled_model_names():
         dest.unlink(missing_ok=True)
         raise HTTPException(400, f"Modelo no disponible: {chosen_model}")
 
@@ -70,12 +76,78 @@ def finalize_job(
         duration_seconds=audio_info.duration_seconds,
         model=chosen_model,
         language=language or None,
+        status="queued" if start else "pending",
     )
+    if start:
+        enqueue_transcription(queue, job.id)
+    return JobOut.from_domain(job)
+
+
+def default_model() -> str:
+    return os.environ.get("WHISPER_MODEL", "small")
+
+
+def enabled_model_names() -> set[str]:
+    return {m.name for m in get_enabled_models()}
+
+
+def enqueue_transcription(queue: Queue, job_id: UUID) -> None:
+    # A re-transcription reuses the job id as the RQ id; drop the previous
+    # RQ job (finished/failed, kept in its registry) so the new one is clean.
+    try:
+        RQJob.fetch(str(job_id), connection=queue.connection).delete()
+    except Exception:
+        pass
     queue.enqueue(
         transcribe_job,
-        str(job.id),
-        job_id=str(job.id),
-        job_timeout=3600,
+        str(job_id),
+        job_id=str(job_id),
+        # Long audio on the bigger models (large-v3 is ~5x audio duration on
+        # this CPU) easily exceeds an hour.
+        job_timeout=6 * 3600,
         retry=Retry(max=2, interval=[10, 60]),
     )
-    return JobOut.from_domain(job)
+
+
+STARTABLE_STATUSES = ("pending", "done", "error")
+
+
+def start_transcription(
+    *,
+    job: Job,
+    model: str | None,
+    language: str | None,
+    repo: PostgresJobRepository,
+    queue: Queue,
+) -> JobOut:
+    """Starts (or restarts, with another model) the transcription of a job
+    whose audio is still stored. Re-running a finished job replaces its
+    transcript."""
+    if job.status not in STARTABLE_STATUSES:
+        raise HTTPException(409, "Esta transcripción ya está en cola o procesándose")
+    if not job.stored_path or not Path(job.stored_path).is_file():
+        raise HTTPException(409, "El audio original ya no está disponible")
+
+    chosen_model = model or job.model or default_model()
+    if chosen_model not in enabled_model_names():
+        raise HTTPException(400, f"Modelo no disponible: {chosen_model}")
+
+    check_concurrency_limit(repo)
+
+    repo.clear_segments(job.id)
+    repo.update_job(
+        job.id,
+        model=chosen_model,
+        language=language or None,
+        status="queued",
+        stage=None,
+        progress=0.0,
+        error_message=None,
+        detected_language=None,
+        word_count=None,
+        started_at=None,
+        finished_at=None,
+    )
+    enqueue_transcription(queue, job.id)
+    updated = repo.get_job(job.id, include_segments=False)
+    return JobOut.from_domain(updated)

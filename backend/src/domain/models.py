@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID
 
-VALID_STATUSES = ("queued", "processing", "done", "error")
+VALID_STATUSES = ("pending", "queued", "processing", "done", "error")
 VALID_STAGES = ("normalizing", "transcribing", "diarizing")
 
 

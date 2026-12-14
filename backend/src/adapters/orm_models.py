@@ -36,7 +36,7 @@ class UserRow(Base):
 class JobRow(Base):
     __tablename__ = "jobs"
     __table_args__ = (
-        CheckConstraint("status IN ('queued','processing','done','error')", name="jobs_status_check"),
+        CheckConstraint("status IN ('pending','queued','processing','done','error')", name="jobs_status_check"),
         CheckConstraint(
             "stage IS NULL OR stage IN ('normalizing','transcribing','diarizing')",
             name="jobs_stage_check",

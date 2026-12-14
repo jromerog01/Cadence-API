@@ -2,9 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, Check, ChevronDown, Clock, Copy, FileAudio, Loader2, Play, Search, Trash2 } from 'lucide-react'
+import { AlertCircle, Check, ChevronDown, Clock, Copy, Cpu, FileAudio, Loader2, Play, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ExportMenu } from '@/components/export-menu'
+import {
+  TranscribeControls,
+  rememberSettings,
+  useModels,
+  usePreferredSettings,
+} from '@/components/transcribe-controls'
 import { api, type AuthUser } from '@/lib/api/client'
 import { copyText } from '@/lib/clipboard'
 import { toViewModel, transcriptText, type Transcription } from '@/lib/api/view-models'
@@ -89,10 +95,43 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
   const queryClient = useQueryClient()
   const [copyState, copy] = useCopyFeedback()
   const [copyTsState, copyTs] = useCopyFeedback()
+  const pending = t.status === 'pendiente'
   const processing = t.status === 'procesando'
   const errored = t.status === 'error'
   const ready = t.status === 'listo'
   const expandable = ready || processing
+
+  // Model picker: always shown for pending/failed jobs, on demand
+  // ("Otro modelo") for finished ones.
+  const { data: models = [] } = useModels()
+  const prefs = usePreferredSettings(models)
+  const [showRetranscribe, setShowRetranscribe] = useState(false)
+  const [choice, setChoice] = useState<{ model: string; language: string } | null>(null)
+  const [starting, setStarting] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
+  useEffect(() => {
+    if (choice || !prefs) return
+    // Defaults to the last model the user picked, and the job's language.
+    setChoice({ model: prefs.model, language: t.languageCode ?? prefs.language })
+  }, [prefs, choice, t.languageCode])
+
+  const startTranscription = () => {
+    if (!choice) return
+    setStarting(true)
+    setStartError(null)
+    rememberSettings(choice.model, choice.language)
+    api
+      .transcribe(t.id, { model: choice.model, language: choice.language || null })
+      .then(() => {
+        setShowRetranscribe(false)
+        setOpen(false)
+        queryClient.removeQueries({ queryKey: ['job', t.id] })
+        return queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      })
+      .catch((err: Error) => setStartError(err.message))
+      .finally(() => setStarting(false))
+  }
+  const showPicker = (pending || errored || (ready && showRetranscribe)) && t.hasAudio && choice
 
   // The jobs list endpoint never includes segment text (too expensive to
   // load for every row), so viewing a transcript requires fetching the
@@ -178,9 +217,14 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
             {processing && (
               <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
                 <Loader2 className="size-3 animate-spin" />
-                {t.stage && STAGE_LABELS[t.stage] ? STAGE_LABELS[t.stage] : 'procesando'}
+                {t.stage && STAGE_LABELS[t.stage] ? STAGE_LABELS[t.stage] : 'en cola'}
                 {' · '}
                 {Math.round(t.progress * 100)}%
+              </span>
+            )}
+            {pending && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-accent px-2 py-0.5 font-mono text-[11px] text-accent-foreground">
+                sin transcribir
               </span>
             )}
             {errored && (
@@ -198,7 +242,13 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
               <Clock className="size-3" />
               {t.duration}
             </span>
-            <span>{t.words.toLocaleString('es')} palabras</span>
+            {!pending && <span>{t.words.toLocaleString('es')} palabras</span>}
+            {!pending && (
+              <span className="inline-flex items-center gap-1" title="Modelo usado">
+                <Cpu className="size-3" />
+                {t.model}
+              </span>
+            )}
             <span>{formatDate(t.createdAt)}</span>
             {ready && !t.hasAudio && <span title="El audio original ya no está guardado">sin audio</span>}
           </div>
@@ -259,6 +309,31 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
         </div>
       </div>
 
+      {(showPicker || startError) && (
+        <div className="border-t border-border px-5 py-4">
+          {ready && (
+            <p className="mb-2 text-xs text-muted-foreground">
+              Se volverá a transcribir con el modelo que elijas y{' '}
+              <span className="font-medium text-foreground">se reemplazará la transcripción actual</span>.
+            </p>
+          )}
+          {showPicker && (
+            <TranscribeControls
+              models={models}
+              model={choice.model}
+              language={choice.language}
+              durationSeconds={t.durationSeconds}
+              onModelChange={(model) => setChoice({ ...choice, model })}
+              onLanguageChange={(language) => setChoice({ ...choice, language })}
+              onSubmit={startTranscription}
+              submitting={starting}
+              submitLabel={pending ? 'Transcribir' : errored ? 'Reintentar' : 'Re-transcribir'}
+            />
+          )}
+          {startError && <p className="mt-2 text-xs text-destructive">{startError}</p>}
+        </div>
+      )}
+
       {open && expandable && (
         <div className="rounded-b-xl border-t border-border bg-secondary/40">
           {ready && (
@@ -279,12 +354,26 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
                   El audio original no está disponible para esta transcripción.
                 </p>
               )}
-              <CopyButton
-                state={copyTsState}
-                onClick={() => copyTs(textSource(true))}
-                label="Copiar con tiempos"
-                className="self-start sm:self-auto"
-              />
+              <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                <CopyButton
+                  state={copyTsState}
+                  onClick={() => copyTs(textSource(true))}
+                  label="Copiar con tiempos"
+                />
+                {t.hasAudio && (
+                  <button
+                    onClick={() => setShowRetranscribe((v) => !v)}
+                    aria-expanded={showRetranscribe}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-sm font-medium transition-colors hover:bg-muted',
+                      showRetranscribe && 'bg-muted',
+                    )}
+                  >
+                    <RefreshCw className="size-3.5" />
+                    Otro modelo
+                  </button>
+                )}
+              </div>
             </div>
           )}
           <div className="max-h-[70vh] overflow-y-auto px-5 py-5">
@@ -375,6 +464,7 @@ export function LibrarySection({ user }: { user: AuthUser }) {
   }, [query, transcriptions])
 
   const ready = transcriptions.filter((t) => t.status === 'listo').length
+  const pendingCount = transcriptions.filter((t) => t.status === 'pendiente').length
 
   return (
     <section className="mx-auto max-w-5xl px-5 py-10 sm:px-8 sm:py-14">
@@ -387,8 +477,9 @@ export function LibrarySection({ user }: { user: AuthUser }) {
             Transcripciones de {user.display_name.split(' ')[0]}
           </h1>
           <p className="mt-3 leading-relaxed text-muted-foreground">
-            {ready} transcripciones listas · cópialas al portapapeles,
-            expórtalas o descarga su audio original.
+            {ready} transcripciones listas
+            {pendingCount > 0 && ` · ${pendingCount} sin transcribir`} · cópialas,
+            expórtalas, descarga su audio o re-transcríbelas con otro modelo.
           </p>
         </div>
       </div>

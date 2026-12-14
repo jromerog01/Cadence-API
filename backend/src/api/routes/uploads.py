@@ -48,6 +48,9 @@ class InitUploadIn(BaseModel):
     size_bytes: int
     model: str | None = None
     language: str | None = None
+    # False: the job is created 'pending' and waits for POST
+    # /api/jobs/{id}/transcribe (web app picks the model after uploading).
+    start: bool = True
 
 
 class InitUploadOut(BaseModel):
@@ -75,7 +78,8 @@ def init_upload(
             413, f"El archivo debe ser mayor a 0 y hasta {MAX_UPLOAD_BYTES // (1024 * 1024)} MB"
         )
 
-    check_concurrency_limit(repo)
+    if payload.start:
+        check_concurrency_limit(repo)
 
     upload_id = str(uuid.uuid4())
     session_dir = _session_dir(upload_id)
@@ -90,6 +94,7 @@ def init_upload(
         "total_parts": total_parts,
         "model": payload.model,
         "language": payload.language,
+        "start": payload.start,
     }
     (session_dir / "meta.json").write_text(json.dumps(meta))
 
@@ -179,4 +184,5 @@ def complete_upload(
         repo=repo,
         queue=queue,
         probe=probe,
+        start=meta.get("start", True),
     )

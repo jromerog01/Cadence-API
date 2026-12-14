@@ -125,8 +125,12 @@ curl -sf http://localhost:8000/api/jobs/<id>
   constraints, CITEXT y el INSERT semilla de `0001_initial.py` no salen
   bien de `alembic revision --autogenerate`.
 - `status` de `jobs` es `VARCHAR` + `CHECK`, no ENUM nativo de Postgres (los
-  ENUM son dolorosos de migrar). Valores: `queued`, `processing`, `done`,
-  `error`.
+  ENUM son dolorosos de migrar). Valores: `pending`, `queued`,
+  `processing`, `done`, `error`. `pending` = audio subido desde la web
+  (`start: false` en `POST /api/uploads`) esperando a que el usuario elija
+  modelo y llame `POST /api/jobs/{id}/transcribe`; ese mismo endpoint
+  re-transcribe trabajos `done`/`error`. iOS y la API siguen con
+  `start: true` por defecto (se encola al terminar la subida).
 - `stage` es independiente de `status` (`normalizing`, `transcribing`,
   `diarizing`, o `NULL`).
 - `segments.speaker` es nullable desde la primera migración — el frontend

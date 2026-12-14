@@ -22,9 +22,10 @@ from api.job_creation import (
     MAX_UPLOAD_BYTES,
     check_concurrency_limit,
     finalize_job,
+    start_transcription,
     storage_dir,
 )
-from api.schemas import ImportJobIn, JobOut
+from api.schemas import ImportJobIn, JobOut, TranscribeIn
 from domain.exporters import TEXT_EXPORTERS
 from domain.models import Segment, User
 
@@ -156,6 +157,22 @@ def delete_job(
     if job.stored_path:
         Path(job.stored_path).unlink(missing_ok=True)
     repo.delete_job(job_id)
+
+
+@router.post("/{job_id}/transcribe", response_model=JobOut)
+def transcribe(
+    job_id: UUID,
+    payload: TranscribeIn,
+    current_user: User = Depends(get_current_user),
+    repo: PostgresJobRepository = Depends(get_repo),
+    queue: Queue = Depends(get_queue),
+):
+    job = repo.get_job(job_id, include_segments=False)
+    if job is None or job.owner_id != current_user.id:
+        raise HTTPException(404, "Job not found")
+    return start_transcription(
+        job=job, model=payload.model, language=payload.language, repo=repo, queue=queue
+    )
 
 
 @router.get("/{job_id}/export")
