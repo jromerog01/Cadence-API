@@ -3,7 +3,7 @@ from typing import Iterator
 
 from faster_whisper import WhisperModel
 
-from domain.models import Segment, TranscriptionInfo
+from domain.models import Segment, TranscriptionInfo, Word
 
 
 class WhisperEngine:
@@ -38,11 +38,14 @@ class WhisperEngine:
         return self._model
 
     def transcribe(
-        self, audio_path: Path, *, language: str | None
+        self, audio_path: Path, *, language: str | None, word_timestamps: bool = False
     ) -> tuple[TranscriptionInfo, Iterator[Segment]]:
         model = self._get_model()
+        # Word timings (only requested for diarization) let a segment be
+        # split exactly where the speaker changes.
         raw_segments, info = model.transcribe(
-            str(audio_path), language=language, vad_filter=True
+            str(audio_path), language=language, vad_filter=True,
+            word_timestamps=word_timestamps,
         )
         domain_info = TranscriptionInfo(
             detected_language=info.language, duration_seconds=info.duration
@@ -59,6 +62,9 @@ class WhisperEngine:
                     end_seconds=raw.end,
                     text=raw.text.strip(),
                     speaker=None,
+                    words=[
+                        Word(w.start, w.end, w.word) for w in (raw.words or [])
+                    ],
                 )
 
         return domain_info, _iter_segments()

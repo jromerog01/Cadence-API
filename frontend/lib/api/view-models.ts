@@ -24,6 +24,8 @@ export type Transcription = {
   progress: number
   stage: string | null
   hasAudio: boolean
+  diarize: boolean
+  numSpeakers: number | null
   segments: TranscriptSegment[]
 }
 
@@ -65,6 +67,8 @@ export function toViewModel(job: Job): Transcription {
     progress: job.progress,
     stage: job.stage,
     hasAudio: job.has_audio,
+    diarize: job.diarize,
+    numSpeakers: job.num_speakers,
     segments: job.segments.map((s) => ({
       start: formatDuration(s.start_seconds),
       startSeconds: s.start_seconds,
@@ -85,4 +89,24 @@ export function transcriptText(t: Transcription, withTimestamps = false): string
       return withTimestamps ? `[${s.start}] ${speaker}${text}` : `${speaker}${text}`
     })
     .join('\n\n')
+}
+
+export type SpeakerSummary = { name: string; seconds: number; share: number; color: number }
+
+/** Speakers in order of first appearance, with how long each one talked. */
+export function speakerSummary(t: Transcription): SpeakerSummary[] {
+  const order: string[] = []
+  const seconds = new Map<string, number>()
+  for (const s of t.segments) {
+    if (!s.speaker) continue
+    if (!seconds.has(s.speaker)) order.push(s.speaker)
+    seconds.set(s.speaker, (seconds.get(s.speaker) ?? 0) + (s.endSeconds - s.startSeconds))
+  }
+  const total = [...seconds.values()].reduce((a, b) => a + b, 0) || 1
+  return order.map((name, i) => ({
+    name,
+    seconds: seconds.get(name)!,
+    share: seconds.get(name)! / total,
+    color: i,
+  }))
 }

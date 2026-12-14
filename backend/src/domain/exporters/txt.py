@@ -9,6 +9,7 @@ def to_txt(job: Job) -> str:
         f"Duración: {format_duration(job.duration_seconds)} · Idioma: {language} · Modelo: {job.model}\n\n"
     )
     body = "\n\n".join(
-        f"[{format_duration(s.start_seconds)}] {s.text}" for s in job.segments
+        f"[{format_duration(s.start_seconds)}] {s.speaker + ': ' if s.speaker else ''}{s.text}"
+        for s in job.segments
     )
     return header + body

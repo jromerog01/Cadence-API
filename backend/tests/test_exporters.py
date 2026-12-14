@@ -38,7 +38,7 @@ def test_to_txt_includes_header_and_segments():
     text = to_txt(make_job())
     assert "entrevista.wav" in text
     assert "[00:00] Hola mundo" in text
-    assert "[00:02] Segunda frase" in text
+    assert "[00:02] Ana: Segunda frase" in text
 
 
 def test_to_json_round_trips_segments():

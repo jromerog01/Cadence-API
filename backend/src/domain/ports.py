@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterator, Protocol
+from typing import Callable, Iterator, Protocol
 from uuid import UUID
 
 from domain.models import Job, Segment, TranscriptionInfo, User
@@ -9,7 +9,7 @@ from domain.models import Job, Segment, TranscriptionInfo, User
 
 class TranscriptionEngine(Protocol):
     def transcribe(
-        self, audio_path: Path, *, language: str | None
+        self, audio_path: Path, *, language: str | None, word_timestamps: bool = False
     ) -> tuple[TranscriptionInfo, Iterator[Segment]]: ...
 
 
@@ -51,4 +51,10 @@ class SpeakerTurn:
 
 
 class Diarizer(Protocol):
-    def diarize(self, path: Path) -> list[SpeakerTurn]: ...
+    def diarize(
+        self,
+        path: Path,
+        *,
+        num_speakers: int | None = None,
+        on_progress: Callable[[float], None] | None = None,
+    ) -> list[SpeakerTurn]: ...

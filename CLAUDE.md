@@ -137,16 +137,26 @@ curl -sf http://localhost:8000/api/jobs/<id>
   simplemente no dibuja el chip de hablante cuando es `NULL` (diarización es
   Fase 9, opcional).
 
-## Fase 9 (diarización) — pendiente, cortada deliberadamente
+## Fase 9 (diarización) — implementada con sherpa-onnx
 
-No implementada todavía. `pyannote.audio` necesita: (1) un token de
-Hugging Face y aceptar la licencia del modelo — ninguna sesión de
-desarrollo automatizada tiene eso, hay que hacerlo con la cuenta del
-usuario; (2) PyTorch (varios GB), que no se instaló aquí para no arriesgar
-esta máquina de desarrollo con poca RAM libre; (3) medir el costo real en
-el ProDesk antes de prometerlo en la interfaz (plan sección 1: pyannote en
-4 núcleos ronda 0.5–1× la duración del audio). El puerto `Diarizer` ya
-existe en `domain/ports.py` y `segments.speaker` ya es nullable — falta
-únicamente `adapters/pyannote_diarizer.py` y la etapa `diarizing` en el
-worker, que se pueden añadir sin tocar nada de lo demás cuando haya token
-de HF y se haya medido en el ProDesk.
+Se descartó `pyannote.audio` (token y licencia de HF, PyTorch de varios GB).
+`adapters/sherpa_diarizer.py` usa sherpa-onnx con los **mismos modelos que
+pyannote 3.1** en ONNX (segmentation-3.0 + WeSpeaker ResNet34-LM, ~33 MB),
+descargados de los releases de GitHub de sherpa-onnx la primera vez a
+`/models/diarization` (volumen `model_weights`).
+
+- Medido en el ProDesk: ~0.15–0.2× la duración del audio, ~520 MB de RAM.
+- El clustering por umbral de sherpa sobrecuenta muchísimo (9–70
+  "hablantes" en una llamada de 2), así que solo se usa para cortar turnos
+  puros; con número de personas desconocido se re-agrupan las voces con
+  clustering aglomerativo propio + silhouette (`choose_clusters`). Si el
+  usuario da el número, sherpa agrupa directamente a ese número.
+- Con `diarize` en una transcripción nueva, Whisper se corre con
+  `word_timestamps=True` y `domain/speakers.py` reparte palabra por palabra
+  (parte segmentos donde cambia la persona, absorbe palabras sueltas mal
+  asignadas). `POST /api/jobs/{id}/diarize` lo hace sobre transcripciones
+  existentes a nivel de segmento (no hay tiempos por palabra).
+- Fallar al identificar hablantes nunca tira la transcripción: el trabajo
+  queda `done` con `error_message` como aviso.
+- `POST /api/jobs/{id}/speakers/rename` renombra "Hablante N" en todos los
+  segmentos (las exportaciones llevan el nombre).

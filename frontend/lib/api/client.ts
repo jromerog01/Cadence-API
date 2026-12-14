@@ -22,6 +22,8 @@ export const JobSchema = z.object({
   word_count: z.number().nullable(),
   created_at: z.string(),
   has_audio: z.boolean().default(false),
+  diarize: z.boolean().default(false),
+  num_speakers: z.number().nullable().default(null),
   segments: z.array(SegmentSchema).default([]),
 })
 
@@ -162,11 +164,28 @@ export const api = {
 
   uploadJob,
 
-  transcribe: (id: string, options: { model: string; language: string | null }) =>
+  transcribe: (
+    id: string,
+    options: { model: string; language: string | null; diarize: boolean; num_speakers: number | null },
+  ) =>
     fetch(`${API_BASE}/jobs/${id}/transcribe`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(options),
+    }).then((res) => parseOrThrow(JobSchema, res)),
+
+  diarize: (id: string, numSpeakers: number | null) =>
+    fetch(`${API_BASE}/jobs/${id}/diarize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ num_speakers: numSpeakers }),
+    }).then((res) => parseOrThrow(JobSchema, res)),
+
+  renameSpeaker: (id: string, oldName: string, newName: string) =>
+    fetch(`${API_BASE}/jobs/${id}/speakers/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ old: oldName, new: newName }),
     }).then((res) => parseOrThrow(JobSchema, res)),
 
   me: (): Promise<AuthUser | null> =>

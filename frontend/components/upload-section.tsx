@@ -18,10 +18,12 @@ import { useJobProgress } from '@/lib/hooks/useJobProgress'
 import { probeAudioDuration } from '@/lib/audio'
 import {
   TranscribeControls,
+  estimateSeconds,
   formatEstimate,
   rememberSettings,
   useModels,
   usePreferredSettings,
+  type TranscribeSettings,
 } from '@/components/transcribe-controls'
 
 // uploading → ready (audio stored, waiting for the user to pick a model)
@@ -37,8 +39,8 @@ type UploadItem = {
   jobId?: string
   durationSeconds?: number | null
   estimatedSeconds?: number | null
-  model: string
-  language: string
+  settings: TranscribeSettings
+  diarizing?: boolean
   error?: string
 }
 
@@ -77,7 +79,10 @@ function UploadRow({
       } else if (update.status === 'error') {
         onUpdate(item.id, { stage: 'error', error: 'La transcripción falló; puedes reintentar con otro modelo.' })
       } else {
-        onUpdate(item.id, { progress: Math.round(update.progress * 100) })
+        onUpdate(item.id, {
+          progress: Math.round(update.progress * 100),
+          diarizing: update.stage === 'diarizing',
+        })
       }
     },
   )
@@ -136,14 +141,15 @@ function UploadRow({
               </div>
               <span className="flex w-32 shrink-0 items-center justify-end gap-1.5 font-mono text-xs text-muted-foreground">
                 {busy && <Loader2 className="size-3 animate-spin" />}
-                {stageLabel[item.stage]}
+                {item.stage === 'transcribing' && item.diarizing ? 'Hablantes' : stageLabel[item.stage]}
                 {busy && ` ${Math.round(item.progress)}%`}
               </span>
             </div>
           )}
           {item.stage === 'transcribing' && (
             <p className="mt-1 text-right font-mono text-[11px] text-muted-foreground">
-              {item.model}
+              {item.settings.model}
+              {item.settings.diarize && ' + hablantes'}
               {item.estimatedSeconds != null && ` · estimado ${formatEstimate(item.estimatedSeconds)}`}
             </p>
           )}
@@ -166,11 +172,9 @@ function UploadRow({
         <TranscribeControls
           className="mt-3 border-t border-border pt-3 sm:pl-12"
           models={models}
-          model={item.model}
-          language={item.language}
+          value={item.settings}
+          onChange={(settings) => onUpdate(item.id, { settings })}
           durationSeconds={item.durationSeconds}
-          onModelChange={(model) => onUpdate(item.id, { model })}
-          onLanguageChange={(language) => onUpdate(item.id, { language })}
           onSubmit={() => onStart(item)}
           submitting={item.stage === 'starting'}
           submitLabel={canRetry ? 'Reintentar' : 'Transcribir'}
@@ -205,16 +209,24 @@ export function UploadSection({ onViewLibrary }: { onViewLibrary: () => void }) 
     (item: UploadItem) => {
       if (!item.jobId) return
       updateItem(item.id, { stage: 'starting', error: undefined })
-      rememberSettings(item.model, item.language)
-      const speed = models.find((m) => m.name === item.model)?.speed_factor
+      const { settings } = item
+      rememberSettings(settings)
       api
-        .transcribe(item.jobId, { model: item.model, language: item.language || null })
+        .transcribe(item.jobId, {
+          model: settings.model,
+          language: settings.language || null,
+          diarize: settings.diarize,
+          num_speakers: settings.diarize ? settings.numSpeakers : null,
+        })
         .then((job) => {
           updateItem(item.id, {
             stage: 'transcribing',
             progress: Math.round(job.progress * 100),
-            estimatedSeconds:
-              speed && item.durationSeconds ? item.durationSeconds * speed : null,
+            estimatedSeconds: estimateSeconds(
+              settings,
+              models.find((m) => m.name === settings.model),
+              item.durationSeconds,
+            ),
           })
           queryClient.invalidateQueries({ queryKey: ['jobs'] })
         })
@@ -257,8 +269,12 @@ export function UploadSection({ onViewLibrary }: { onViewLibrary: () => void }) 
           size: formatSize(f.size),
           progress: 0,
           stage: 'uploading' as Stage,
-          model: prefs?.model ?? models[0]?.name ?? 'small',
-          language: prefs?.language ?? '',
+          settings: prefs ?? {
+            model: models.find((m) => m.default)?.name ?? models[0]?.name ?? 'small',
+            language: '',
+            diarize: false,
+            numSpeakers: null,
+          },
         },
         file: f,
       }))

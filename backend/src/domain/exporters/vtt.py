@@ -7,5 +7,7 @@ def to_vtt(job: Job) -> str:
     for s in job.segments:
         start = format_timestamp(s.start_seconds, ".")
         end = format_timestamp(s.end_seconds, ".")
-        blocks.append(f"{start} --> {end}\n{s.text}\n")
+        # WebVTT voice span: players render it as the speaker's name.
+        text = f"<v {s.speaker}>{s.text}" if s.speaker else s.text
+        blocks.append(f"{start} --> {end}\n{text}\n")
     return "\n".join(blocks)

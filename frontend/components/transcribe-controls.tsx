@@ -2,12 +2,16 @@
 
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Loader2, Sparkles } from 'lucide-react'
+import { Loader2, Sparkles, Users } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { api, type WhisperModel } from '@/lib/api/client'
 
-const MODEL_STORAGE_KEY = 'cadence:preferred-model'
-const LANGUAGE_STORAGE_KEY = 'cadence:preferred-language'
+const SETTINGS_STORAGE_KEY = 'cadence:transcribe-settings'
+const LEGACY_MODEL_KEY = 'cadence:preferred-model'
+const LEGACY_LANGUAGE_KEY = 'cadence:preferred-language'
+
+// Measured on the ProDesk (sherpa-onnx, 4 threads): ~0.2x audio duration.
+export const DIARIZATION_SPEED_FACTOR = 0.2
 
 export const LANGUAGE_OPTIONS: { value: string; label: string }[] = [
   { value: '', label: 'Detectar idioma' },
@@ -19,6 +23,18 @@ export const LANGUAGE_OPTIONS: { value: string; label: string }[] = [
   { value: 'it', label: 'Italiano' },
 ]
 
+export const SPEAKER_COUNT_OPTIONS: { value: number | null; label: string }[] = [
+  { value: null, label: 'Detectar cuántas' },
+  ...[2, 3, 4, 5, 6].map((n) => ({ value: n, label: `${n} personas` })),
+]
+
+export type TranscribeSettings = {
+  model: string
+  language: string
+  diarize: boolean
+  numSpeakers: number | null
+}
+
 export function formatEstimate(seconds: number): string {
   if (seconds < 60) return `~${Math.max(1, Math.round(seconds))} s`
   if (seconds < 3600) return `~${Math.round(seconds / 60)} min`
@@ -27,83 +43,132 @@ export function formatEstimate(seconds: number): string {
   return `~${h} h${m ? ` ${m} min` : ''}`
 }
 
+export function estimateSeconds(
+  settings: Pick<TranscribeSettings, 'diarize'>,
+  model: WhisperModel | undefined,
+  durationSeconds: number | null | undefined,
+): number | null {
+  if (!durationSeconds || !model) return null
+  return durationSeconds * (model.speed_factor + (settings.diarize ? DIARIZATION_SPEED_FACTOR : 0))
+}
+
 export function useModels() {
   return useQuery({ queryKey: ['models'], queryFn: api.listModels, staleTime: Infinity })
 }
 
-/** Last model/language the user transcribed with (localStorage), falling
- * back to the server's default model. */
+/** Last settings the user transcribed with (localStorage), falling back to
+ * the server's default model. */
 export function usePreferredSettings(models: WhisperModel[]) {
-  const [prefs, setPrefs] = useState<{ model: string; language: string } | null>(null)
+  const [prefs, setPrefs] = useState<TranscribeSettings | null>(null)
   useEffect(() => {
     if (models.length === 0) return
-    const stored = window.localStorage.getItem(MODEL_STORAGE_KEY)
+    let stored: Partial<TranscribeSettings> = {}
+    try {
+      stored = JSON.parse(window.localStorage.getItem(SETTINGS_STORAGE_KEY) ?? '{}')
+    } catch {
+      stored = {}
+    }
+    const wantedModel = stored.model ?? window.localStorage.getItem(LEGACY_MODEL_KEY)
     const model =
-      models.find((m) => m.name === stored)?.name ??
+      models.find((m) => m.name === wantedModel)?.name ??
       models.find((m) => m.default)?.name ??
       models[0].name
-    setPrefs({ model, language: window.localStorage.getItem(LANGUAGE_STORAGE_KEY) ?? '' })
+    setPrefs({
+      model,
+      language: stored.language ?? window.localStorage.getItem(LEGACY_LANGUAGE_KEY) ?? '',
+      diarize: stored.diarize ?? false,
+      numSpeakers: stored.numSpeakers ?? null,
+    })
   }, [models])
   return prefs
 }
 
-export function rememberSettings(model: string, language: string) {
-  window.localStorage.setItem(MODEL_STORAGE_KEY, model)
-  window.localStorage.setItem(LANGUAGE_STORAGE_KEY, language)
+export function rememberSettings(settings: TranscribeSettings) {
+  window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings))
+}
+
+const pill =
+  'flex items-center gap-2 rounded-full border border-border bg-card px-3.5 py-1.5 text-sm'
+
+export function SpeakerCountSelect({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: number | null
+  onChange: (value: number | null) => void
+  disabled?: boolean
+}) {
+  return (
+    <label className={pill}>
+      <span className="sr-only">Número de personas</span>
+      <select
+        value={value ?? ''}
+        onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
+        disabled={disabled}
+        className="cursor-pointer bg-transparent font-medium outline-none"
+      >
+        {SPEAKER_COUNT_OPTIONS.map((o) => (
+          <option key={o.label} value={o.value ?? ''}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
 }
 
 export function TranscribeControls({
   models,
-  model,
-  language,
+  value,
+  onChange,
   durationSeconds,
-  onModelChange,
-  onLanguageChange,
   onSubmit,
   submitting = false,
   submitLabel = 'Transcribir',
   className,
 }: {
   models: WhisperModel[]
-  model: string
-  language: string
+  value: TranscribeSettings
+  onChange: (value: TranscribeSettings) => void
   durationSeconds?: number | null
-  onModelChange: (model: string) => void
-  onLanguageChange: (language: string) => void
   onSubmit: () => void
   submitting?: boolean
   submitLabel?: string
   className?: string
 }) {
-  const selected = models.find((m) => m.name === model)
-  const estimate = (m: WhisperModel) =>
-    durationSeconds ? ` · ${formatEstimate(durationSeconds * m.speed_factor)}` : ''
+  const selected = models.find((m) => m.name === value.model)
+  const total = estimateSeconds(value, selected, durationSeconds)
+  const set = (patch: Partial<TranscribeSettings>) => onChange({ ...value, ...patch })
 
   return (
     <div className={cn('flex flex-col gap-2', className)}>
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex min-w-0 max-w-full items-center gap-2 rounded-full border border-border bg-card px-3.5 py-1.5 text-sm">
+        <label className={cn(pill, 'min-w-0 max-w-full')}>
           <span className="shrink-0 text-muted-foreground">Modelo</span>
           <select
-            value={model}
-            onChange={(e) => onModelChange(e.target.value)}
+            value={value.model}
+            onChange={(e) => set({ model: e.target.value })}
             disabled={submitting}
             className="min-w-0 cursor-pointer truncate bg-transparent font-medium outline-none"
           >
-            {models.map((m) => (
-              <option key={m.name} value={m.name}>
-                {m.name} — {m.role}
-                {estimate(m)}
-              </option>
-            ))}
+            {models.map((m) => {
+              const est = estimateSeconds(value, m, durationSeconds)
+              return (
+                <option key={m.name} value={m.name}>
+                  {m.name} — {m.role}
+                  {est != null ? ` · ${formatEstimate(est)}` : ''}
+                </option>
+              )
+            })}
           </select>
         </label>
 
-        <label className="flex items-center gap-2 rounded-full border border-border bg-card px-3.5 py-1.5 text-sm">
+        <label className={pill}>
           <span className="sr-only">Idioma</span>
           <select
-            value={language}
-            onChange={(e) => onLanguageChange(e.target.value)}
+            value={value.language}
+            onChange={(e) => set({ language: e.target.value })}
             disabled={submitting}
             className="cursor-pointer bg-transparent font-medium outline-none"
           >
@@ -114,6 +179,33 @@ export function TranscribeControls({
             ))}
           </select>
         </label>
+
+        <label
+          className={cn(
+            pill,
+            'cursor-pointer select-none transition-colors',
+            value.diarize && 'border-accent-foreground/30 bg-accent text-accent-foreground',
+          )}
+          title="Distingue a las distintas personas que hablan (Hablante 1, Hablante 2…)"
+        >
+          <input
+            type="checkbox"
+            checked={value.diarize}
+            onChange={(e) => set({ diarize: e.target.checked })}
+            disabled={submitting}
+            className="size-3.5 accent-current"
+          />
+          <Users className="size-3.5" />
+          <span className="font-medium">Identificar hablantes</span>
+        </label>
+
+        {value.diarize && (
+          <SpeakerCountSelect
+            value={value.numSpeakers}
+            onChange={(numSpeakers) => set({ numSpeakers })}
+            disabled={submitting}
+          />
+        )}
 
         <button
           onClick={onSubmit}
@@ -127,9 +219,9 @@ export function TranscribeControls({
       {selected && (
         <p className="font-mono text-[11px] text-muted-foreground">
           {selected.name}: {selected.role} · ~{selected.ram_gb} GB RAM
-          {durationSeconds
-            ? ` · tardará ${formatEstimate(durationSeconds * selected.speed_factor)} aprox.`
-            : ''}
+          {value.diarize && ' · + hablantes'}
+          {total != null ? ` · tardará ${formatEstimate(total)} aprox.` : ''}
+          {value.diarize && !value.numSpeakers && ' · si sabes cuántas personas son, indícalo: acierta más'}
         </p>
       )}
     </div>

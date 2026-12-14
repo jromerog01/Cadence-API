@@ -11,7 +11,7 @@ from adapters.model_catalog import get_enabled_models
 from adapters.postgres_repo import PostgresJobRepository
 from api.schemas import JobOut
 from domain.models import Job
-from worker.tasks import transcribe_job
+from worker.tasks import diarize_job, transcribe_job
 
 ALLOWED_EXTENSIONS = {".mp3", ".m4a", ".ogg", ".opus", ".flac", ".wav", ".webm", ".mp4"}
 MAX_UPLOAD_BYTES = int(os.environ.get("AUDIO_MAX_SIZE_BYTES", str(500 * 1024 * 1024)))
@@ -119,6 +119,8 @@ def start_transcription(
     language: str | None,
     repo: PostgresJobRepository,
     queue: Queue,
+    diarize: bool = False,
+    num_speakers: int | None = None,
 ) -> JobOut:
     """Starts (or restarts, with another model) the transcription of a job
     whose audio is still stored. Re-running a finished job replaces its
@@ -139,6 +141,8 @@ def start_transcription(
         job.id,
         model=chosen_model,
         language=language or None,
+        diarize=diarize,
+        num_speakers=num_speakers if diarize else None,
         status="queued",
         stage=None,
         progress=0.0,
@@ -151,3 +155,25 @@ def start_transcription(
     enqueue_transcription(queue, job.id)
     updated = repo.get_job(job.id, include_segments=False)
     return JobOut.from_domain(updated)
+
+
+def start_diarization(
+    *, job: Job, num_speakers: int | None, repo: PostgresJobRepository, queue: Queue
+) -> JobOut:
+    """Identifies speakers in a finished transcript without re-transcribing."""
+    if job.status != "done":
+        raise HTTPException(409, "Solo se pueden identificar hablantes en transcripciones terminadas")
+    if not job.stored_path or not Path(job.stored_path).is_file():
+        raise HTTPException(409, "El audio original ya no está disponible")
+    check_concurrency_limit(repo)
+    repo.update_job(
+        job.id, diarize=True, num_speakers=num_speakers, status="processing",
+        stage="diarizing", progress=0.0, error_message=None,
+    )
+    try:
+        RQJob.fetch(str(job.id), connection=queue.connection).delete()
+    except Exception:
+        pass
+    # Diarization runs ~0.2x the audio duration on this CPU.
+    queue.enqueue(diarize_job, str(job.id), job_id=str(job.id), job_timeout=3 * 3600)
+    return JobOut.from_domain(repo.get_job(job.id, include_segments=False))

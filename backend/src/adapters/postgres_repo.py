@@ -63,6 +63,7 @@ def _job_from_row(row: JobRow, segments: list[Segment] | None = None) -> Job:
         language=row.language,
         detected_language=row.detected_language,
         diarize=row.diarize,
+        num_speakers=row.num_speakers,
         duration_seconds=float(row.duration_seconds) if row.duration_seconds is not None else None,
         error_message=row.error_message,
         word_count=row.word_count,
@@ -146,6 +147,41 @@ class PostgresJobRepository:
         )
         self._session.commit()
 
+    def replace_segments(self, job_id: UUID, segments: list[Segment]) -> None:
+        """Swaps a job's whole transcript in one transaction (used after
+        diarization re-splits segments by speaker)."""
+        try:
+            self._session.execute(
+                SegmentRow.__table__.delete().where(SegmentRow.job_id == job_id)
+            )
+            if segments:
+                self._session.execute(
+                    insert(SegmentRow),
+                    [
+                        {
+                            "job_id": job_id, "idx": s.idx, "start_seconds": s.start_seconds,
+                            "end_seconds": s.end_seconds, "text": s.text, "speaker": s.speaker,
+                        }
+                        for s in segments
+                    ],
+                )
+            self._session.commit()
+        except Exception:
+            self._session.rollback()
+            raise
+
+    def rollback(self) -> None:
+        self._session.rollback()
+
+    def rename_speaker(self, job_id: UUID, old: str, new: str) -> int:
+        result = self._session.execute(
+            update(SegmentRow)
+            .where(SegmentRow.job_id == job_id, SegmentRow.speaker == old)
+            .values(speaker=new)
+        )
+        self._session.commit()
+        return result.rowcount
+
     def clear_segments(self, job_id: UUID) -> None:
         self._session.execute(
             SegmentRow.__table__.delete().where(SegmentRow.job_id == job_id)
@@ -165,6 +201,19 @@ class PostgresJobRepository:
         self._session.commit()
 
     def mark_stuck_processing_as_error(self, message: str) -> int:
+        # A job interrupted while only re-diarizing an existing transcript
+        # (started_at kept from the transcription, stage 'diarizing', has a
+        # word_count) still has its full text: give it back as done.
+        rediarizing = (
+            update(JobRow)
+            .where(
+                JobRow.status == "processing",
+                JobRow.stage == "diarizing",
+                JobRow.word_count.is_not(None),
+            )
+            .values(status="done", stage=None, progress=1, error_message=message)
+        )
+        recovered = self._session.execute(rediarizing).rowcount
         stmt = (
             update(JobRow)
             .where(JobRow.status == "processing")
@@ -172,7 +221,7 @@ class PostgresJobRepository:
         )
         result = self._session.execute(stmt)
         self._session.commit()
-        return result.rowcount
+        return result.rowcount + recovered
 
     def count_active_jobs(self) -> int:
         stmt = select(func.count()).select_from(JobRow).where(

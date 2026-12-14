@@ -9,8 +9,10 @@ from uuid import UUID
 from adapters.db import new_session
 from adapters.ffmpeg_probe import normalize_to_wav
 from adapters.postgres_repo import PostgresJobRepository
+from adapters.sherpa_diarizer import SherpaDiarizer
 from adapters.whisper_engine import WhisperEngine
-from domain.models import Segment
+from domain.models import Job, Segment
+from domain.speakers import assign_speakers
 
 logger = logging.getLogger("cadence.worker")
 
@@ -30,6 +32,45 @@ def _get_engine(model_size: str) -> WhisperEngine:
     return _engine_cache
 
 
+def _get_diarizer() -> SherpaDiarizer:
+    # Not cached: its models load in well under a second, and keeping them
+    # resident would sit next to a multi-GB Whisper model for nothing.
+    return SherpaDiarizer(
+        models_dir=os.environ.get(
+            "DIARIZATION_MODELS_DIR",
+            os.path.join(os.environ.get("WHISPER_MODEL_CACHE_DIR", "/models"), "diarization"),
+        ),
+        num_threads=int(os.environ.get("WHISPER_CPU_THREADS", "4")),
+    )
+
+
+def _diarize_into(
+    repo: PostgresJobRepository, job: Job, wav_path: Path, segments: list[Segment]
+) -> str | None:
+    """Runs diarization and rewrites the job's segments with speakers.
+    Returns an error message instead of raising: failing to tell speakers
+    apart must never cost the user the transcript itself."""
+    repo.update_job(job.id, stage="diarizing", progress=0.0)
+    last = [0.0]
+
+    def on_progress(p: float) -> None:
+        # sherpa reports per audio chunk; one DB commit per 2% is plenty.
+        if p - last[0] >= 0.02 or p >= 1.0:
+            last[0] = p
+            repo.update_job(job.id, progress=round(p, 3))
+
+    try:
+        turns = _get_diarizer().diarize(
+            wav_path, num_speakers=job.num_speakers, on_progress=on_progress
+        )
+        repo.replace_segments(job.id, assign_speakers(segments, turns))
+        return None
+    except Exception as exc:
+        logger.exception("diarization failed", extra={"job_id": str(job.id)})
+        repo.rollback()
+        return f"No se pudieron identificar los hablantes: {exc}"
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -39,6 +80,7 @@ def _consume_segments(
     job_id: UUID,
     segments: Iterator[Segment],
     duration_seconds: float,
+    collected: list[Segment],
 ) -> int:
     # segments is faster-whisper's lazy generator: the actual transcription
     # work happens as this loop advances, which is why it must run while the
@@ -46,6 +88,7 @@ def _consume_segments(
     batch: list[Segment] = []
     word_count = 0
     for seg in segments:
+        collected.append(seg)
         batch.append(seg)
         word_count += len(seg.text.split())
         if len(batch) >= BATCH_SIZE:
@@ -81,17 +124,30 @@ def transcribe_job(job_id: str) -> None:
 
             repo.update_job(job.id, stage="transcribing")
             engine = _get_engine(job.model)
-            info, segments = engine.transcribe(normalized_path, language=job.language)
+            info, segments = engine.transcribe(
+                normalized_path, language=job.language, word_timestamps=job.diarize
+            )
             repo.update_job(job.id, duration_seconds=info.duration_seconds)
-            word_count = _consume_segments(repo, job.id, segments, info.duration_seconds)
+            collected: list[Segment] = []
+            word_count = _consume_segments(
+                repo, job.id, segments, info.duration_seconds, collected
+            )
+            # Saved before diarizing so that a crash there still leaves a
+            # complete, recoverable transcript (see mark_stuck_processing_as_error).
+            repo.update_job(
+                job.id, detected_language=info.detected_language, word_count=word_count
+            )
+
+            warning = None
+            if job.diarize and collected:
+                warning = _diarize_into(repo, job, normalized_path, collected)
 
             repo.update_job(
                 job.id,
                 status="done",
                 stage=None,
                 progress=1.0,
-                detected_language=info.detected_language,
-                word_count=word_count,
+                error_message=warning,
                 finished_at=_utcnow(),
             )
             logger.info("job done", extra={"job_id": job_id})
@@ -103,5 +159,38 @@ def transcribe_job(job_id: str) -> None:
         session.rollback()
         repo.update_job(job.id, status="error", error_message=str(exc), finished_at=_utcnow())
         raise
+    finally:
+        session.close()
+
+
+def diarize_job(job_id: str) -> None:
+    """Identifies speakers in an already finished transcript without
+    re-transcribing it (segment-level, since old transcripts have no word
+    timings). The job stays 'done'-equivalent on failure."""
+    session = new_session()
+    repo = PostgresJobRepository(session)
+    job = repo.get_job(UUID(job_id))
+    if job is None or not job.stored_path:
+        session.close()
+        return
+    logger.info("rediarization started", extra={"job_id": job_id})
+    try:
+        warning = None
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            normalized_path = Path(tmp_dir) / "normalized.wav"
+            try:
+                normalize_to_wav(Path(job.stored_path), normalized_path)
+            except Exception as exc:
+                warning = f"No se pudieron identificar los hablantes: {exc}"
+            else:
+                segments = [
+                    Segment(s.idx, s.start_seconds, s.end_seconds, s.text) for s in job.segments
+                ]
+                warning = _diarize_into(repo, job, normalized_path, segments)
+        repo.update_job(
+            job.id, status="done", stage=None, progress=1.0, error_message=warning,
+            finished_at=_utcnow(),
+        )
+        logger.info("rediarization done", extra={"job_id": job_id})
     finally:
         session.close()

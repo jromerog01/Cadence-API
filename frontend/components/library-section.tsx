@@ -2,23 +2,108 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, Check, ChevronDown, Clock, Copy, Cpu, FileAudio, Loader2, Play, RefreshCw, Search, Trash2 } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Check, ChevronDown, Clock, Copy, Cpu, FileAudio, Loader2, Pencil, Play, RefreshCw, Search, Trash2, Users } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ExportMenu } from '@/components/export-menu'
 import {
+  DIARIZATION_SPEED_FACTOR,
+  SpeakerCountSelect,
   TranscribeControls,
+  formatEstimate,
   rememberSettings,
   useModels,
   usePreferredSettings,
+  type TranscribeSettings,
 } from '@/components/transcribe-controls'
 import { api, type AuthUser } from '@/lib/api/client'
 import { copyText } from '@/lib/clipboard'
-import { toViewModel, transcriptText, type Transcription } from '@/lib/api/view-models'
+import {
+  speakerSummary,
+  toViewModel,
+  transcriptText,
+  type SpeakerSummary,
+  type Transcription,
+} from '@/lib/api/view-models'
 
 const STAGE_LABELS: Record<string, string> = {
   normalizing: 'normalizando',
   transcribing: 'transcribiendo',
-  diarizing: 'diarizando',
+  diarizing: 'identificando hablantes',
+}
+
+// One colour per speaker, in order of first appearance.
+const SPEAKER_COLORS = [
+  { text: 'text-sky-700 dark:text-sky-300', dot: 'bg-sky-500', border: 'border-sky-500/50' },
+  { text: 'text-amber-700 dark:text-amber-300', dot: 'bg-amber-500', border: 'border-amber-500/50' },
+  { text: 'text-violet-700 dark:text-violet-300', dot: 'bg-violet-500', border: 'border-violet-500/50' },
+  { text: 'text-rose-700 dark:text-rose-300', dot: 'bg-rose-500', border: 'border-rose-500/50' },
+  { text: 'text-emerald-700 dark:text-emerald-300', dot: 'bg-emerald-500', border: 'border-emerald-500/50' },
+  { text: 'text-orange-700 dark:text-orange-300', dot: 'bg-orange-500', border: 'border-orange-500/50' },
+]
+const speakerColor = (i: number) => SPEAKER_COLORS[i % SPEAKER_COLORS.length]
+
+function SpeakerChip({
+  speaker,
+  onRename,
+}: {
+  speaker: SpeakerSummary
+  onRename: (oldName: string, newName: string) => Promise<void>
+}) {
+  const [editing, setEditing] = useState(false)
+  const [name, setName] = useState(speaker.name)
+  const [saving, setSaving] = useState(false)
+  const color = speakerColor(speaker.color)
+
+  const save = () => {
+    const next = name.trim()
+    if (!next || next === speaker.name) {
+      setEditing(false)
+      setName(speaker.name)
+      return
+    }
+    setSaving(true)
+    onRename(speaker.name, next)
+      .then(() => setEditing(false))
+      .catch(() => setName(speaker.name))
+      .finally(() => setSaving(false))
+  }
+
+  return (
+    <li className="inline-flex items-center gap-2 rounded-full border border-border bg-card py-1 pl-2.5 pr-1.5 text-sm">
+      <span className={cn('size-2.5 shrink-0 rounded-full', color.dot)} />
+      {editing ? (
+        <input
+          autoFocus
+          value={name}
+          disabled={saving}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') save()
+            if (e.key === 'Escape') {
+              setName(speaker.name)
+              setEditing(false)
+            }
+          }}
+          className="w-32 bg-transparent font-medium outline-none"
+          aria-label={`Nuevo nombre para ${speaker.name}`}
+        />
+      ) : (
+        <span className={cn('font-medium', color.text)}>{speaker.name}</span>
+      )}
+      <span className="font-mono text-[11px] text-muted-foreground">
+        {Math.round(speaker.share * 100)}%
+      </span>
+      <button
+        onClick={() => (editing ? save() : setEditing(true))}
+        title={editing ? 'Guardar' : 'Ponerle nombre'}
+        aria-label={editing ? 'Guardar nombre' : `Renombrar ${speaker.name}`}
+        className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+      >
+        {saving ? <Loader2 className="size-3 animate-spin" /> : editing ? <Check className="size-3" /> : <Pencil className="size-3" />}
+      </button>
+    </li>
+  )
 }
 
 function formatDate(iso: string): string {
@@ -106,22 +191,27 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
   const { data: models = [] } = useModels()
   const prefs = usePreferredSettings(models)
   const [showRetranscribe, setShowRetranscribe] = useState(false)
-  const [choice, setChoice] = useState<{ model: string; language: string } | null>(null)
+  const [choice, setChoice] = useState<TranscribeSettings | null>(null)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
   useEffect(() => {
     if (choice || !prefs) return
     // Defaults to the last model the user picked, and the job's language.
-    setChoice({ model: prefs.model, language: t.languageCode ?? prefs.language })
+    setChoice({ ...prefs, language: t.languageCode ?? prefs.language })
   }, [prefs, choice, t.languageCode])
 
   const startTranscription = () => {
     if (!choice) return
     setStarting(true)
     setStartError(null)
-    rememberSettings(choice.model, choice.language)
+    rememberSettings(choice)
     api
-      .transcribe(t.id, { model: choice.model, language: choice.language || null })
+      .transcribe(t.id, {
+        model: choice.model,
+        language: choice.language || null,
+        diarize: choice.diarize,
+        num_speakers: choice.diarize ? choice.numSpeakers : null,
+      })
       .then(() => {
         setShowRetranscribe(false)
         setOpen(false)
@@ -132,6 +222,27 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
       .finally(() => setStarting(false))
   }
   const showPicker = (pending || errored || (ready && showRetranscribe)) && t.hasAudio && choice
+
+  // "Identificar hablantes" on an existing transcript: no re-transcription.
+  const [showDiarize, setShowDiarize] = useState(false)
+  const [diarizeCount, setDiarizeCount] = useState<number | null>(null)
+  const startDiarization = () => {
+    setStarting(true)
+    setStartError(null)
+    api
+      .diarize(t.id, diarizeCount)
+      .then(() => {
+        setShowDiarize(false)
+        queryClient.removeQueries({ queryKey: ['job', t.id] })
+        return queryClient.invalidateQueries({ queryKey: ['jobs'] })
+      })
+      .catch((err: Error) => setStartError(err.message))
+      .finally(() => setStarting(false))
+  }
+  const renameSpeaker = (oldName: string, newName: string) =>
+    api.renameSpeaker(t.id, oldName, newName).then((job) => {
+      queryClient.setQueryData(['job', t.id], toViewModel(job))
+    })
 
   // The jobs list endpoint never includes segment text (too expensive to
   // load for every row), so viewing a transcript requires fetching the
@@ -144,6 +255,11 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
     refetchInterval: open && processing ? 2000 : false,
   })
   const segments = detail?.segments ?? []
+  const speakers = useMemo(() => (detail ? speakerSummary(detail) : []), [detail])
+  const speakerIndex = useMemo(
+    () => new Map(speakers.map((sp) => [sp.name, sp.color])),
+    [speakers],
+  )
 
   // Copying works without expanding the row: reuse the cached detail if
   // it's there, otherwise fetch it (and leave it cached for "Ver").
@@ -252,6 +368,12 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
             <span>{formatDate(t.createdAt)}</span>
             {ready && !t.hasAudio && <span title="El audio original ya no está guardado">sin audio</span>}
           </div>
+          {ready && t.errorMessage && (
+            <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="size-3" />
+              {t.errorMessage}
+            </p>
+          )}
           {errored && t.errorMessage && (
             <p className="mt-1.5 text-xs text-destructive">{t.errorMessage}</p>
           )}
@@ -320,11 +442,9 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
           {showPicker && (
             <TranscribeControls
               models={models}
-              model={choice.model}
-              language={choice.language}
+              value={choice}
+              onChange={setChoice}
               durationSeconds={t.durationSeconds}
-              onModelChange={(model) => setChoice({ ...choice, model })}
-              onLanguageChange={(language) => setChoice({ ...choice, language })}
               onSubmit={startTranscription}
               submitting={starting}
               submitLabel={pending ? 'Transcribir' : errored ? 'Reintentar' : 'Re-transcribir'}
@@ -373,7 +493,53 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
                     Otro modelo
                   </button>
                 )}
+                {t.hasAudio && (
+                  <button
+                    onClick={() => setShowDiarize((v) => !v)}
+                    aria-expanded={showDiarize}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-sm font-medium transition-colors hover:bg-muted',
+                      showDiarize && 'bg-muted',
+                    )}
+                  >
+                    <Users className="size-3.5" />
+                    {speakers.length > 0 ? 'Re-identificar' : 'Identificar hablantes'}
+                  </button>
+                )}
               </div>
+            </div>
+          )}
+          {ready && showDiarize && (
+            <div className="border-b border-border px-5 py-3">
+              <p className="mb-2 text-xs text-muted-foreground">
+                Distingue quién dice qué sin volver a transcribir
+                {t.durationSeconds
+                  ? ` (tardará ${formatEstimate(t.durationSeconds * DIARIZATION_SPEED_FACTOR)} aprox.)`
+                  : ''}
+                . Si sabes cuántas personas hablan, indícalo: acierta más.
+                {speakers.length > 0 && ' Los nombres que hayas puesto se perderán.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <SpeakerCountSelect value={diarizeCount} onChange={setDiarizeCount} disabled={starting} />
+                <button
+                  onClick={startDiarization}
+                  disabled={starting}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {starting ? <Loader2 className="size-3.5 animate-spin" /> : <Users className="size-3.5" />}
+                  Identificar
+                </button>
+              </div>
+            </div>
+          )}
+          {speakers.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 border-b border-border px-5 py-3">
+              <span className="text-xs text-muted-foreground">Hablantes:</span>
+              <ul className="flex flex-wrap gap-2">
+                {speakers.map((sp) => (
+                  <SpeakerChip key={sp.name} speaker={sp} onRename={renameSpeaker} />
+                ))}
+              </ul>
             </div>
           )}
           <div className="max-h-[70vh] overflow-y-auto px-5 py-5">
@@ -416,9 +582,19 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
                         <span className="font-mono text-xs text-muted-foreground">{s.start}</span>
                       )}
                     </div>
-                    <div className="min-w-0 flex-1 border-l border-border pl-4">
-                      {s.speaker && (
-                        <p className="mb-1 text-xs font-semibold text-accent-foreground">
+                    <div
+                      className={cn(
+                        'min-w-0 flex-1 border-l-2 border-border pl-4',
+                        s.speaker && speakerColor(speakerIndex.get(s.speaker) ?? 0).border,
+                      )}
+                    >
+                      {s.speaker && s.speaker !== segments[i - 1]?.speaker && (
+                        <p
+                          className={cn(
+                            'mb-1 text-xs font-semibold',
+                            speakerColor(speakerIndex.get(s.speaker) ?? 0).text,
+                          )}
+                        >
                           {s.speaker}
                         </p>
                       )}

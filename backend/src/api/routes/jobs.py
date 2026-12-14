@@ -22,10 +22,11 @@ from api.job_creation import (
     MAX_UPLOAD_BYTES,
     check_concurrency_limit,
     finalize_job,
+    start_diarization,
     start_transcription,
     storage_dir,
 )
-from api.schemas import ImportJobIn, JobOut, TranscribeIn
+from api.schemas import DiarizeIn, ImportJobIn, JobOut, RenameSpeakerIn, TranscribeIn
 from domain.exporters import TEXT_EXPORTERS
 from domain.models import Segment, User
 
@@ -171,8 +172,43 @@ def transcribe(
     if job is None or job.owner_id != current_user.id:
         raise HTTPException(404, "Job not found")
     return start_transcription(
-        job=job, model=payload.model, language=payload.language, repo=repo, queue=queue
+        job=job, model=payload.model, language=payload.language, repo=repo, queue=queue,
+        diarize=payload.diarize, num_speakers=payload.num_speakers,
     )
+
+
+@router.post("/{job_id}/diarize", response_model=JobOut)
+def diarize(
+    job_id: UUID,
+    payload: DiarizeIn,
+    current_user: User = Depends(get_current_user),
+    repo: PostgresJobRepository = Depends(get_repo),
+    queue: Queue = Depends(get_queue),
+):
+    job = repo.get_job(job_id, include_segments=False)
+    if job is None or job.owner_id != current_user.id:
+        raise HTTPException(404, "Job not found")
+    return start_diarization(job=job, num_speakers=payload.num_speakers, repo=repo, queue=queue)
+
+
+@router.post("/{job_id}/speakers/rename", response_model=JobOut)
+def rename_speaker(
+    job_id: UUID,
+    payload: RenameSpeakerIn,
+    current_user: User = Depends(get_current_user),
+    repo: PostgresJobRepository = Depends(get_repo),
+):
+    """Renames a speaker throughout the transcript ("Hablante 1" → "Dani"),
+    so exports carry real names."""
+    job = repo.get_job(job_id, include_segments=False)
+    if job is None or job.owner_id != current_user.id:
+        raise HTTPException(404, "Job not found")
+    new = payload.new.strip()
+    if not new:
+        raise HTTPException(400, "El nombre no puede estar vacío")
+    if repo.rename_speaker(job_id, payload.old, new) == 0:
+        raise HTTPException(404, "Ese hablante no existe en esta transcripción")
+    return JobOut.from_domain(repo.get_job(job_id))
 
 
 @router.get("/{job_id}/export")

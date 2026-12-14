@@ -40,6 +40,18 @@ class ImportJobIn(BaseModel):
 class TranscribeIn(BaseModel):
     model: str | None = Field(default=None, max_length=100)
     language: str | None = Field(default=None, max_length=32)
+    diarize: bool = False
+    # None = estimate how many people talk
+    num_speakers: int | None = Field(default=None, ge=1, le=10)
+
+
+class DiarizeIn(BaseModel):
+    num_speakers: int | None = Field(default=None, ge=1, le=10)
+
+
+class RenameSpeakerIn(BaseModel):
+    old: str = Field(min_length=1, max_length=200)
+    new: str = Field(min_length=1, max_length=200)
 
 
 class SegmentOut(BaseModel):
@@ -74,6 +86,8 @@ class JobOut(BaseModel):
     word_count: int | None
     created_at: datetime
     has_audio: bool = False
+    diarize: bool = False
+    num_speakers: int | None = None
     segments: list[SegmentOut] = []
 
     @classmethod
@@ -94,5 +108,7 @@ class JobOut(BaseModel):
             # Imported (on-device) jobs never had audio, and retention may have
             # purged it since, so check the file itself, not just the column.
             has_audio=bool(job.stored_path) and Path(job.stored_path).is_file(),
+            diarize=job.diarize,
+            num_speakers=job.num_speakers,
             segments=[SegmentOut.from_domain(s) for s in job.segments],
         )

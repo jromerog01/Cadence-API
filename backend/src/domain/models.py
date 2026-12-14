@@ -7,12 +7,21 @@ VALID_STAGES = ("normalizing", "transcribing", "diarizing")
 
 
 @dataclass
+class Word:
+    start_seconds: float
+    end_seconds: float
+    text: str  # as Whisper emits it, usually with its leading space
+
+
+@dataclass
 class Segment:
     idx: int
     start_seconds: float
     end_seconds: float
     text: str
     speaker: str | None = None
+    # Word timings, only when transcribed for diarization; never persisted.
+    words: list[Word] = field(default_factory=list)
 
 
 @dataclass
@@ -45,6 +54,7 @@ class Job:
     language: str | None = None
     detected_language: str | None = None
     diarize: bool = False
+    num_speakers: int | None = None
     duration_seconds: float | None = None
     error_message: str | None = None
     word_count: int | None = None
