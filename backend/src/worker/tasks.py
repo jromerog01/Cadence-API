@@ -187,10 +187,9 @@ def diarize_job(job_id: str) -> None:
                     Segment(s.idx, s.start_seconds, s.end_seconds, s.text) for s in job.segments
                 ]
                 warning = _diarize_into(repo, job, normalized_path, segments)
-        repo.update_job(
-            job.id, status="done", stage=None, progress=1.0, error_message=warning,
-            finished_at=_utcnow(),
-        )
+        # finished_at stays the transcription's: together with started_at it
+        # is what the transcript page reports as processing time.
+        repo.update_job(job.id, status="done", stage=None, progress=1.0, error_message=warning)
         logger.info("rediarization done", extra={"job_id": job_id})
     finally:
         session.close()

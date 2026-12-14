@@ -86,6 +86,10 @@ class JobOut(BaseModel):
     word_count: int | None
     created_at: datetime
     has_audio: bool = False
+    size_bytes: int | None = None
+    mime_type: str | None = None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
     diarize: bool = False
     num_speakers: int | None = None
     segments: list[SegmentOut] = []
@@ -108,7 +112,23 @@ class JobOut(BaseModel):
             # Imported (on-device) jobs never had audio, and retention may have
             # purged it since, so check the file itself, not just the column.
             has_audio=bool(job.stored_path) and Path(job.stored_path).is_file(),
+            size_bytes=job.size_bytes,
+            mime_type=job.mime_type,
+            started_at=job.started_at,
+            finished_at=job.finished_at,
             diarize=job.diarize,
             num_speakers=job.num_speakers,
             segments=[SegmentOut.from_domain(s) for s in job.segments],
         )
+
+
+class MediaDetailsOut(BaseModel):
+    container: str | None = None
+    codec: str | None = None
+    codec_name: str | None = None
+    bit_rate: int | None = None
+    sample_rate: int | None = None
+    channels: int | None = None
+    channel_layout: str | None = None
+    duration_seconds: float | None = None
+    size_bytes: int | None = None

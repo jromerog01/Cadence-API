@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
+  ArrowRight,
   AudioLines,
   Check,
   FileAudio,
@@ -158,6 +159,15 @@ function UploadRow({
           )}
         </div>
 
+        {item.jobId && item.stage !== 'uploading' && (
+          <a
+            href={`/t/${item.jobId}`}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            Abrir
+            <ArrowRight className="size-3" />
+          </a>
+        )}
         <button
           onClick={() => onRemove(item.id)}
           className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"

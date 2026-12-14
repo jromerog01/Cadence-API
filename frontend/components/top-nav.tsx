@@ -4,7 +4,7 @@ import { AudioLines, LogOut } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { AuthUser } from '@/lib/api/client'
 
-type View = 'upload' | 'library'
+export type View = 'upload' | 'library'
 
 function initialsOf(name: string): string {
   const parts = name.trim().split(/\s+/)
@@ -20,7 +20,7 @@ export function TopNav({
   user,
   onLogout,
 }: {
-  view: View
+  view: View | null
   onViewChange: (v: View) => void
   user: AuthUser
   onLogout: () => void
@@ -33,12 +33,12 @@ export function TopNav({
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur-md">
       <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-5 sm:px-8">
-        <div className="flex items-center gap-2.5">
+        <a href="/" className="flex items-center gap-2.5">
           <div className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <AudioLines className="size-4" />
           </div>
           <span className="text-base font-semibold tracking-tight">Cadence</span>
-        </div>
+        </a>
 
         <nav className="hidden items-center gap-1 rounded-full border border-border bg-card p-1 sm:flex">
           {tabs.map((tab) => (

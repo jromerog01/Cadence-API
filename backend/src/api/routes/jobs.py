@@ -13,7 +13,7 @@ from rq import Queue
 from rq.job import Job as RQJob
 
 from adapters.db import new_session
-from adapters.ffmpeg_probe import FfmpegAudioProbe
+from adapters.ffmpeg_probe import FfmpegAudioProbe, probe_media_details
 from adapters.pdf_exporter import to_pdf
 from adapters.postgres_repo import PostgresJobRepository
 from api.deps import get_audio_probe, get_current_user, get_queue, get_repo
@@ -26,7 +26,14 @@ from api.job_creation import (
     start_transcription,
     storage_dir,
 )
-from api.schemas import DiarizeIn, ImportJobIn, JobOut, RenameSpeakerIn, TranscribeIn
+from api.schemas import (
+    DiarizeIn,
+    ImportJobIn,
+    JobOut,
+    MediaDetailsOut,
+    RenameSpeakerIn,
+    TranscribeIn,
+)
 from domain.exporters import TEXT_EXPORTERS
 from domain.models import Segment, User
 
@@ -246,6 +253,25 @@ def export_job(
             )
         },
     )
+
+
+@router.get("/{job_id}/media", response_model=MediaDetailsOut)
+def get_job_media(
+    job_id: UUID,
+    current_user: User = Depends(get_current_user),
+    repo: PostgresJobRepository = Depends(get_repo),
+):
+    """Technical details of the original audio (ffprobe), for the
+    transcript page. 404 when the audio is gone (imported/purged)."""
+    job = repo.get_job(job_id, include_segments=False)
+    if job is None or job.owner_id != current_user.id:
+        raise HTTPException(404, "Job not found")
+    if not job.stored_path or not Path(job.stored_path).is_file():
+        raise HTTPException(404, "El audio de esta transcripción ya no está disponible")
+    try:
+        return MediaDetailsOut(**probe_media_details(Path(job.stored_path)))
+    except ValueError:
+        raise HTTPException(422, "No se pudo leer la información del audio")
 
 
 # Python's mimetypes table misses or mislabels several common audio

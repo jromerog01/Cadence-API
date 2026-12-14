@@ -24,6 +24,9 @@ export type Transcription = {
   progress: number
   stage: string | null
   hasAudio: boolean
+  sizeBytes: number | null
+  startedAt: string | null
+  finishedAt: string | null
   diarize: boolean
   numSpeakers: number | null
   segments: TranscriptSegment[]
@@ -67,6 +70,9 @@ export function toViewModel(job: Job): Transcription {
     progress: job.progress,
     stage: job.stage,
     hasAudio: job.has_audio,
+    sizeBytes: job.size_bytes,
+    startedAt: job.started_at,
+    finishedAt: job.finished_at,
     diarize: job.diarize,
     numSpeakers: job.num_speakers,
     segments: job.segments.map((s) => ({
@@ -109,4 +115,34 @@ export function speakerSummary(t: Transcription): SpeakerSummary[] {
     share: seconds.get(name)! / total,
     color: i,
   }))
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes == null) return '—'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`
+}
+
+/** 654.2 → "10 min 54 s"; 3725 → "1 h 2 min". */
+export function formatLongDuration(seconds: number | null | undefined): string {
+  if (seconds == null || Number.isNaN(seconds)) return '—'
+  const s = Math.round(seconds)
+  const h = Math.floor(s / 3600)
+  const m = Math.floor((s % 3600) / 60)
+  const sec = s % 60
+  if (h) return `${h} h ${m} min`
+  if (m) return `${m} min ${sec} s`
+  return `${sec} s`
+}
+
+export function languageName(code: string | null | undefined): string {
+  if (!code) return '—'
+  try {
+    const name = new Intl.DisplayNames(['es'], { type: 'language' }).of(code)
+    return name ? name.charAt(0).toUpperCase() + name.slice(1) : code
+  } catch {
+    return code
+  }
 }

@@ -1,5 +1,12 @@
 :80 {
 	root * /srv
+
+	# Every transcript has its own URL (/t/<id>), but the frontend is a
+	# static export with a single prebuilt page for that route (/t/_.html);
+	# the client reads the real id from the URL.
+	@transcript path_regexp ^/t/[^/]+/?$
+	rewrite @transcript /t/_.html
+
 	file_server
 
 	handle /api/* {

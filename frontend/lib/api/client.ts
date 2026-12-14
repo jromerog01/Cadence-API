@@ -22,12 +22,29 @@ export const JobSchema = z.object({
   word_count: z.number().nullable(),
   created_at: z.string(),
   has_audio: z.boolean().default(false),
+  size_bytes: z.number().nullable().default(null),
+  mime_type: z.string().nullable().default(null),
+  started_at: z.string().nullable().default(null),
+  finished_at: z.string().nullable().default(null),
   diarize: z.boolean().default(false),
   num_speakers: z.number().nullable().default(null),
   segments: z.array(SegmentSchema).default([]),
 })
 
 export type Job = z.infer<typeof JobSchema>
+
+export const MediaDetailsSchema = z.object({
+  container: z.string().nullable(),
+  codec: z.string().nullable(),
+  codec_name: z.string().nullable(),
+  bit_rate: z.number().nullable(),
+  sample_rate: z.number().nullable(),
+  channels: z.number().nullable(),
+  channel_layout: z.string().nullable(),
+  duration_seconds: z.number().nullable(),
+  size_bytes: z.number().nullable(),
+})
+export type MediaDetails = z.infer<typeof MediaDetailsSchema>
 export type JobSegment = z.infer<typeof SegmentSchema>
 
 export const ModelSchema = z.object({
@@ -153,6 +170,9 @@ export const api = {
 
   getJob: (id: string) =>
     fetch(`${API_BASE}/jobs/${id}`).then((res) => parseOrThrow(JobSchema, res)),
+
+  getMedia: (id: string) =>
+    fetch(`${API_BASE}/jobs/${id}/media`).then((res) => parseOrThrow(MediaDetailsSchema, res)),
 
   deleteJob: (id: string) =>
     fetch(`${API_BASE}/jobs/${id}`, { method: 'DELETE' }).then((res) => {
