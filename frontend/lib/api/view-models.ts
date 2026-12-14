@@ -2,6 +2,8 @@ import type { Job } from '@/lib/api/client'
 
 export type TranscriptSegment = {
   start: string
+  startSeconds: number
+  endSeconds: number
   speaker: string
   text: string
 }
@@ -18,6 +20,7 @@ export type Transcription = {
   errorMessage?: string | null
   progress: number
   stage: string | null
+  hasAudio: boolean
   segments: TranscriptSegment[]
 }
 
@@ -54,10 +57,25 @@ export function toViewModel(job: Job): Transcription {
     errorMessage: job.error_message,
     progress: job.progress,
     stage: job.stage,
+    hasAudio: job.has_audio,
     segments: job.segments.map((s) => ({
       start: formatDuration(s.start_seconds),
+      startSeconds: s.start_seconds,
+      endSeconds: s.end_seconds,
       speaker: s.speaker ?? '',
       text: s.text,
     })),
   }
+}
+
+/** Plain transcript text for the clipboard: paragraphs only, optionally
+ * prefixed with [mm:ss] like the TXT export. */
+export function transcriptText(t: Transcription, withTimestamps = false): string {
+  return t.segments
+    .map((s) => {
+      const text = s.text.trim()
+      const speaker = s.speaker ? `${s.speaker}: ` : ''
+      return withTimestamps ? `[${s.start}] ${speaker}${text}` : `${speaker}${text}`
+    })
+    .join('\n\n')
 }

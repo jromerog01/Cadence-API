@@ -1,12 +1,13 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, ChevronDown, Clock, FileAudio, Loader2, Search, Trash2 } from 'lucide-react'
+import { AlertCircle, Check, ChevronDown, Clock, Copy, FileAudio, Loader2, Play, Search, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ExportMenu } from '@/components/export-menu'
 import { api, type AuthUser } from '@/lib/api/client'
-import { toViewModel, type Transcription } from '@/lib/api/view-models'
+import { copyText } from '@/lib/clipboard'
+import { toViewModel, transcriptText, type Transcription } from '@/lib/api/view-models'
 
 const STAGE_LABELS: Record<string, string> = {
   normalizing: 'normalizando',
@@ -22,11 +23,76 @@ function formatDate(iso: string): string {
   })
 }
 
+type CopyState = 'idle' | 'copying' | 'copied' | 'error'
+
+function useCopyFeedback() {
+  const [state, setState] = useState<CopyState>('idle')
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current)
+  }, [])
+  const run = (source: Parameters<typeof copyText>[0]) => {
+    setState('copying')
+    copyText(source)
+      .then(() => setState('copied'))
+      .catch(() => setState('error'))
+      .finally(() => {
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = setTimeout(() => setState('idle'), 2000)
+      })
+  }
+  return [state, run] as const
+}
+
+function CopyButton({
+  state,
+  onClick,
+  label,
+  className,
+  compact = false,
+}: {
+  state: CopyState
+  onClick: () => void
+  label: string
+  className?: string
+  /** Icon-only below the sm breakpoint, so the row's actions fit one line. */
+  compact?: boolean
+}) {
+  const Icon = state === 'copied' ? Check : state === 'copying' ? Loader2 : Copy
+  return (
+    <button
+      onClick={onClick}
+      disabled={state === 'copying'}
+      aria-live="polite"
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-1.5 text-sm font-medium transition-colors hover:bg-muted disabled:opacity-60',
+        state === 'copied' && 'border-emerald-500/40 text-emerald-600 dark:text-emerald-400',
+        state === 'error' && 'border-destructive/40 text-destructive',
+        className,
+      )}
+    >
+      <Icon className={cn('size-3.5', state === 'copying' && 'animate-spin')} />
+      <span className={cn(compact && state !== 'error' && 'sr-only sm:not-sr-only')}>
+        {state === 'copied' ? 'Copiado' : state === 'error' ? 'No se pudo copiar' : label}
+      </span>
+    </button>
+  )
+}
+
 function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: string) => void }) {
   const [open, setOpen] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const audioRef = useRef<HTMLAudioElement>(null)
+  const activeRef = useRef<HTMLLIElement>(null)
+  const queryClient = useQueryClient()
+  const [copyState, copy] = useCopyFeedback()
+  const [copyTsState, copyTs] = useCopyFeedback()
   const processing = t.status === 'procesando'
   const errored = t.status === 'error'
-  const expandable = t.status === 'listo' || processing
+  const ready = t.status === 'listo'
+  const expandable = ready || processing
 
   // The jobs list endpoint never includes segment text (too expensive to
   // load for every row), so viewing a transcript requires fetching the
@@ -40,20 +106,74 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
   })
   const segments = detail?.segments ?? []
 
+  // Copying works without expanding the row: reuse the cached detail if
+  // it's there, otherwise fetch it (and leave it cached for "Ver").
+  const loadDetail = () =>
+    queryClient.fetchQuery({
+      queryKey: ['job', t.id],
+      queryFn: () => api.getJob(t.id).then(toViewModel),
+      staleTime: ready ? Infinity : 0,
+    })
+  const textSource = (withTimestamps: boolean) =>
+    detail && ready
+      ? transcriptText(detail, withTimestamps)
+      : () => loadDetail().then((d) => transcriptText(d, withTimestamps))
+
+  // Two-step delete: first click arms it, a second within 3s confirms.
+  useEffect(() => {
+    if (!confirmDelete) return
+    const id = setTimeout(() => setConfirmDelete(false), 3000)
+    return () => clearTimeout(id)
+  }, [confirmDelete])
+
+  const activeIndex = playing || currentTime > 0
+    ? segments.findIndex((s) => currentTime >= s.startSeconds && currentTime < s.endSeconds)
+    : -1
+
+  useEffect(() => {
+    if (playing && activeRef.current) {
+      activeRef.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [activeIndex, playing])
+
+  const seek = (seconds: number) => {
+    const audio = audioRef.current
+    if (!audio) return
+    audio.currentTime = seconds
+    void audio.play().catch(() => {})
+  }
+
+  const showPlayer = ready && t.hasAudio
+
   return (
     // No overflow-hidden here: it would clip the export dropdown/error
     // tooltip, which are absolutely positioned and can extend past this
     // card's own box (that's what was cutting them off on narrow screens).
-    <article className="rounded-xl border border-border bg-card">
+    <article
+      className={cn(
+        'rounded-xl border border-border bg-card transition-shadow',
+        open && 'shadow-sm ring-1 ring-ring/10',
+      )}
+    >
       <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-center">
+        <div className="flex min-w-0 flex-1 items-start gap-4 sm:items-center">
         <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
           <FileAudio className="size-5" />
         </div>
 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h3 className="text-pretty text-base font-semibold tracking-tight">
-              {t.title}
+            <h3 className="min-w-0 text-pretty break-words text-base font-semibold tracking-tight">
+              {expandable ? (
+                <button
+                  onClick={() => setOpen((v) => !v)}
+                  className="text-left hover:underline hover:underline-offset-4"
+                >
+                  {t.title}
+                </button>
+              ) : (
+                t.title
+              )}
             </h3>
             {processing && (
               <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
@@ -80,7 +200,11 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
             </span>
             <span>{t.words.toLocaleString('es')} palabras</span>
             <span>{formatDate(t.createdAt)}</span>
+            {ready && !t.hasAudio && <span title="El audio original ya no está guardado">sin audio</span>}
           </div>
+          {errored && t.errorMessage && (
+            <p className="mt-1.5 text-xs text-destructive">{t.errorMessage}</p>
+          )}
           {processing && (
             <div className="mt-2 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-muted">
               <div
@@ -90,9 +214,19 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
             </div>
           )}
         </div>
+        </div>
 
         <div className="flex shrink-0 items-center gap-2">
-          {t.status === 'listo' && <ExportMenu transcription={t} />}
+          {ready && (
+            <CopyButton
+              state={copyState}
+              onClick={() => copy(textSource(false))}
+              label="Copiar"
+              compact
+              className="max-sm:px-2.5"
+            />
+          )}
+          {ready && <ExportMenu transcription={t} />}
           <button
             onClick={() => setOpen((v) => !v)}
             disabled={!expandable}
@@ -104,45 +238,110 @@ function TranscriptionRow({ t, onDelete }: { t: Transcription; onDelete: (id: st
               className={cn('size-3.5 transition-transform', open && 'rotate-180')}
             />
           </button>
-          <button
-            onClick={() => onDelete(t.id)}
-            aria-label={`Eliminar ${t.title}`}
-            title={processing ? 'Cancelar' : 'Eliminar'}
-            className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
-          >
-            <Trash2 className="size-4" />
-          </button>
+          {confirmDelete ? (
+            <button
+              onClick={() => onDelete(t.id)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-destructive px-3 text-sm font-medium text-white transition-colors hover:bg-destructive/90"
+            >
+              <Trash2 className="size-3.5" />
+              {processing ? '¿Cancelar?' : '¿Eliminar?'}
+            </button>
+          ) : (
+            <button
+              onClick={() => setConfirmDelete(true)}
+              aria-label={`Eliminar ${t.title}`}
+              title={processing ? 'Cancelar' : 'Eliminar'}
+              className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+            >
+              <Trash2 className="size-4" />
+            </button>
+          )}
         </div>
       </div>
 
       {open && expandable && (
-        <div className="overflow-hidden rounded-b-xl border-t border-border bg-secondary/40 px-5 py-5">
-          {segments.length === 0 && processing && (
-            <p className="text-sm text-muted-foreground">
-              Esperando los primeros segmentos…
-            </p>
+        <div className="rounded-b-xl border-t border-border bg-secondary/40">
+          {ready && (
+            <div className="flex flex-col gap-3 border-b border-border bg-card px-5 py-3 sm:flex-row sm:items-center">
+              {showPlayer ? (
+                <audio
+                  ref={audioRef}
+                  controls
+                  preload="metadata"
+                  src={`/api/jobs/${t.id}/audio`}
+                  onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                  onPlay={() => setPlaying(true)}
+                  onPause={() => setPlaying(false)}
+                  className="h-10 w-full min-w-0 flex-1"
+                />
+              ) : (
+                <p className="flex-1 text-xs text-muted-foreground">
+                  El audio original no está disponible para esta transcripción.
+                </p>
+              )}
+              <CopyButton
+                state={copyTsState}
+                onClick={() => copyTs(textSource(true))}
+                label="Copiar con tiempos"
+                className="self-start sm:self-auto"
+              />
+            </div>
           )}
-          <ul className="flex flex-col gap-5">
-            {segments.map((s, i) => (
-              <li key={i} className="flex gap-4">
-                <div className="w-16 shrink-0 pt-0.5 text-right">
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {s.start}
-                  </span>
-                </div>
-                <div className="min-w-0 flex-1 border-l border-border pl-4">
-                  {s.speaker && (
-                    <p className="mb-1 text-xs font-semibold text-accent-foreground">
-                      {s.speaker}
-                    </p>
-                  )}
-                  <p className="text-pretty leading-relaxed text-foreground">
-                    {s.text}
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ul>
+          <div className="max-h-[70vh] overflow-y-auto px-5 py-5">
+            {segments.length === 0 && processing && (
+              <p className="text-sm text-muted-foreground">
+                Esperando los primeros segmentos…
+              </p>
+            )}
+            {segments.length === 0 && ready && !detail && (
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" /> Cargando transcripción…
+              </p>
+            )}
+            <ul className="flex flex-col gap-1">
+              {segments.map((s, i) => {
+                const active = i === activeIndex
+                return (
+                  <li
+                    key={i}
+                    ref={active ? activeRef : undefined}
+                    className={cn(
+                      'flex gap-4 rounded-lg px-2 py-2 transition-colors',
+                      active && 'bg-accent/60',
+                    )}
+                  >
+                    <div className="w-16 shrink-0 pt-0.5 text-right">
+                      {showPlayer ? (
+                        <button
+                          onClick={() => seek(s.startSeconds)}
+                          title="Reproducir desde aquí"
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded font-mono text-xs text-muted-foreground transition-colors hover:text-foreground',
+                            active && 'text-foreground',
+                          )}
+                        >
+                          <Play className="size-2.5" />
+                          {s.start}
+                        </button>
+                      ) : (
+                        <span className="font-mono text-xs text-muted-foreground">{s.start}</span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 border-l border-border pl-4">
+                      {s.speaker && (
+                        <p className="mb-1 text-xs font-semibold text-accent-foreground">
+                          {s.speaker}
+                        </p>
+                      )}
+                      <p className="text-pretty leading-relaxed text-foreground">
+                        {s.text}
+                      </p>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </div>
         </div>
       )}
     </article>
@@ -188,8 +387,8 @@ export function LibrarySection({ user }: { user: AuthUser }) {
             Transcripciones de {user.display_name.split(' ')[0]}
           </h1>
           <p className="mt-3 leading-relaxed text-muted-foreground">
-            {ready} transcripciones listas · exporta cualquiera como TXT,
-            Markdown o PDF.
+            {ready} transcripciones listas · cópialas al portapapeles,
+            expórtalas o descarga su audio original.
           </p>
         </div>
       </div>

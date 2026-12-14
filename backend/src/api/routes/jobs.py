@@ -1,4 +1,5 @@
 import json
+import mimetypes
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -7,7 +8,7 @@ from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from rq import Queue
 from rq.job import Job as RQJob
 
@@ -191,6 +192,58 @@ def export_job(
                 f"filename*=UTF-8''{quote(filename)}"
             )
         },
+    )
+
+
+# Python's mimetypes table misses or mislabels several common audio
+# extensions (e.g. .m4a, .opus), and browsers refuse to play <audio> served
+# with a wrong type.
+AUDIO_MIME_TYPES: dict[str, str] = {
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".mp4": "audio/mp4",
+    ".aac": "audio/aac",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".oga": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".flac": "audio/flac",
+    ".webm": "audio/webm",
+}
+
+
+@router.get("/{job_id}/audio")
+def get_job_audio(
+    job_id: UUID,
+    download: bool = False,
+    current_user: User = Depends(get_current_user),
+    repo: PostgresJobRepository = Depends(get_repo),
+):
+    """Serves the original uploaded audio: inline for the in-page player
+    (FileResponse handles Range requests, so seeking works) or as an
+    attachment with ?download=true."""
+    job = repo.get_job(job_id, include_segments=False)
+    if job is None or job.owner_id != current_user.id:
+        raise HTTPException(404, "Job not found")
+    if not job.stored_path or not Path(job.stored_path).is_file():
+        raise HTTPException(404, "El audio de esta transcripción ya no está disponible")
+
+    path = Path(job.stored_path)
+    ext = path.suffix.lower()
+    media_type = (
+        AUDIO_MIME_TYPES.get(ext)
+        or mimetypes.guess_type(job.original_filename)[0]
+        or job.mime_type
+        or "application/octet-stream"
+    )
+    filename = job.original_filename
+    if Path(filename).suffix.lower() != ext:
+        filename = f"{Path(filename).stem}{ext}"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=filename,
+        content_disposition_type="attachment" if download else "inline",
     )
 
 

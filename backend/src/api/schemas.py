@@ -1,4 +1,5 @@
 from datetime import datetime
+from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -67,6 +68,7 @@ class JobOut(BaseModel):
     error_message: str | None
     word_count: int | None
     created_at: datetime
+    has_audio: bool = False
     segments: list[SegmentOut] = []
 
     @classmethod
@@ -84,5 +86,8 @@ class JobOut(BaseModel):
             error_message=job.error_message,
             word_count=job.word_count,
             created_at=job.created_at,
+            # Imported (on-device) jobs never had audio, and retention may have
+            # purged it since, so check the file itself, not just the column.
+            has_audio=bool(job.stored_path) and Path(job.stored_path).is_file(),
             segments=[SegmentOut.from_domain(s) for s in job.segments],
         )

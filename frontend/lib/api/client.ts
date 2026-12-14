@@ -21,6 +21,7 @@ export const JobSchema = z.object({
   error_message: z.string().nullable(),
   word_count: z.number().nullable(),
   created_at: z.string(),
+  has_audio: z.boolean().default(false),
   segments: z.array(SegmentSchema).default([]),
 })
 

@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Download, FileCode, FileJson, FileText, FileType, Subtitles } from 'lucide-react'
+import { ChevronDown, Download, FileAudio, FileCode, FileJson, FileText, FileType, Subtitles } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import {
   exportTranscription,
@@ -28,8 +28,15 @@ export function ExportMenu({ transcription }: { transcription: Transcription }) 
     const onClick = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false)
+    }
     document.addEventListener('mousedown', onClick)
-    return () => document.removeEventListener('mousedown', onClick)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onClick)
+      document.removeEventListener('keydown', onKey)
+    }
   }, [open])
 
   return (
@@ -47,7 +54,10 @@ export function ExportMenu({ transcription }: { transcription: Transcription }) 
       </button>
 
       {open && (
-        <div className="absolute right-0 top-full z-20 mt-2 w-52 overflow-hidden rounded-xl border border-border bg-popover p-1.5 shadow-lg">
+        <div className="absolute right-0 top-full z-20 mt-2 w-56 overflow-hidden rounded-xl border border-border bg-popover p-1.5 shadow-lg">
+          <p className="px-2.5 pb-1 pt-1.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+            Transcripción
+          </p>
           {options.map((opt) => {
             const Icon = opt.icon
             return (
@@ -68,6 +78,32 @@ export function ExportMenu({ transcription }: { transcription: Transcription }) 
               </button>
             )
           })}
+          <div className="my-1.5 h-px bg-border" />
+          <p className="px-2.5 pb-1 pt-0.5 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">
+            Audio
+          </p>
+          {transcription.hasAudio ? (
+            <a
+              href={`/api/jobs/${transcription.id}/audio?download=true`}
+              download
+              onClick={() => setOpen(false)}
+              className="flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-muted"
+            >
+              <FileAudio className="size-4 text-muted-foreground" />
+              <span className="flex-1">Audio original</span>
+              <span className="font-mono text-xs text-muted-foreground">
+                {transcription.fileName.match(/\.[^.]+$/)?.[0] ?? ''}
+              </span>
+            </a>
+          ) : (
+            <div
+              className="flex w-full cursor-not-allowed items-center gap-3 rounded-lg px-2.5 py-2 text-left text-sm text-muted-foreground opacity-60"
+              title="Esta transcripción no conserva el audio (importada del iPhone o eliminado por retención)"
+            >
+              <FileAudio className="size-4" />
+              <span className="flex-1">Audio no disponible</span>
+            </div>
+          )}
         </div>
       )}
       {error && (
