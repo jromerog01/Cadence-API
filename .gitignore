@@ -2,6 +2,9 @@
 .env
 .env.local
 
+# custom vocabulary (may hold people's names)
+config/vocabulary.txt
+
 # python
 __pycache__/
 *.pyc

@@ -68,9 +68,13 @@ services:
       WHISPER_MODEL_CACHE_DIR: /models
       WHISPER_CPU_THREADS: ${WHISPER_CPU_THREADS:-4}
       AUDIO_RETENTION_DAYS: ${AUDIO_RETENTION_DAYS:-0}
+      VOCABULARY_FILE: /config/vocabulary.txt
     volumes:
       - audio_storage:/data/audio
       - model_weights:/models
+      # The directory, not the file: editors replace the file when saving, and
+      # a single-file mount would keep showing the old one.
+      - ./config:/config:ro
     depends_on:
       postgres:
         condition: service_healthy

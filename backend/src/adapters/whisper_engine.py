@@ -1,9 +1,17 @@
+import logging
 from pathlib import Path
 from typing import Iterator
 
 from faster_whisper import WhisperModel
 
 from domain.models import Segment, TranscriptionInfo, Word
+from domain.vocabulary import build_prompt
+
+logger = logging.getLogger("cadence.whisper")
+
+# Models the vocabulary was measured with. Smaller ones are left alone: they
+# follow a prompt less reliably.
+VOCABULARY_MODELS = {"medium", "large-v3-turbo"}
 
 
 class WhisperEngine:
@@ -37,8 +45,39 @@ class WhisperEngine:
             )
         return self._model
 
+    def _vocabulary_options(
+        self, model: WhisperModel, language: str | None, vocabulary: list[str] | None
+    ) -> dict:
+        # The prompt is a Spanish sentence, so it stays out of audio the user
+        # marked as another language.
+        if (
+            not vocabulary
+            or self.model_size not in VOCABULARY_MODELS
+            or language not in (None, "es")
+        ):
+            return {}
+        prompt, dropped = build_prompt(
+            vocabulary,
+            lambda text: len(model.hf_tokenizer.encode(" " + text, add_special_tokens=False).ids),
+            # faster-whisper cuts hotwords at half the decoder context.
+            max_tokens=model.max_length // 2 - 1,
+        )
+        if dropped:
+            logger.warning("vocabulary too long, ignoring: %s", ", ".join(dropped))
+        if prompt is None:
+            return {}
+        # hotwords reach every 30 s window (initial_prompt only the first).
+        # Not conditioning on the previous text keeps one bad window from
+        # spreading its loops and lost punctuation to the following ones.
+        return {"hotwords": prompt, "condition_on_previous_text": False}
+
     def transcribe(
-        self, audio_path: Path, *, language: str | None, word_timestamps: bool = False
+        self,
+        audio_path: Path,
+        *,
+        language: str | None,
+        word_timestamps: bool = False,
+        vocabulary: list[str] | None = None,
     ) -> tuple[TranscriptionInfo, Iterator[Segment]]:
         model = self._get_model()
         # Word timings (only requested for diarization) let a segment be
@@ -46,6 +85,7 @@ class WhisperEngine:
         raw_segments, info = model.transcribe(
             str(audio_path), language=language, vad_filter=True,
             word_timestamps=word_timestamps,
+            **self._vocabulary_options(model, language, vocabulary),
         )
         domain_info = TranscriptionInfo(
             detected_language=info.language, duration_seconds=info.duration

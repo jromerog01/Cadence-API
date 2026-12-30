@@ -1,0 +1,13 @@
+# Palabras que Cadence debe esperar oír: siglas, sistemas, nombres propios.
+# Una por línea, escritas como deben aparecer en la transcripción.
+#
+# Copia este archivo a config/vocabulary.txt (no se sube a git) y edítalo:
+# el worker lo lee al empezar cada transcripción, no hace falta reiniciar.
+# Caben unas 60 o 70; si no caben todas, se ignoran las últimas.
+MongoDB
+Mongo
+SharePoint
+RabbitMQ
+endpoint
+rollback
+try catch

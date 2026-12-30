@@ -160,3 +160,18 @@ descargados de los releases de GitHub de sherpa-onnx la primera vez a
   queda `done` con `error_message` como aviso.
 - `POST /api/jobs/{id}/speakers/rename` renombra "Hablante N" en todos los
   segmentos (las exportaciones llevan el nombre).
+
+## Vocabulario propio (diccionario)
+
+`config/vocabulary.txt` (fuera de git; plantilla en
+`config/vocabulary.example.txt`) lleva un término por línea. El worker lo lee
+al empezar cada transcripción, así que editarlo no requiere reiniciar.
+
+- Solo se usa con `medium` y `large-v3-turbo`, y con idioma `es` o automático.
+- Va como `hotwords` (llega a cada ventana de 30 s; `initial_prompt` solo a la
+  primera), dentro de una **frase con puntuación**: una lista suelta de
+  términos hacía que Whisper dejara de poner puntos y acentos.
+- Con vocabulario se usa `condition_on_previous_text=False`, para que un tramo
+  malo no contagie bucles a los siguientes.
+- Caben 223 tokens; los términos que sobran se descartan desde el final y se
+  avisa en el log del worker.

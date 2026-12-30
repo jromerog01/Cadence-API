@@ -9,7 +9,12 @@ from domain.models import Job, Segment, TranscriptionInfo, User
 
 class TranscriptionEngine(Protocol):
     def transcribe(
-        self, audio_path: Path, *, language: str | None, word_timestamps: bool = False
+        self,
+        audio_path: Path,
+        *,
+        language: str | None,
+        word_timestamps: bool = False,
+        vocabulary: list[str] | None = None,
     ) -> tuple[TranscriptionInfo, Iterator[Segment]]: ...
 
 

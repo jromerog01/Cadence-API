@@ -13,6 +13,7 @@ from adapters.sherpa_diarizer import SherpaDiarizer
 from adapters.whisper_engine import WhisperEngine
 from domain.models import Job, Segment
 from domain.speakers import assign_speakers
+from domain.vocabulary import parse_vocabulary
 
 logger = logging.getLogger("cadence.worker")
 
@@ -30,6 +31,22 @@ def _get_engine(model_size: str) -> WhisperEngine:
             download_root=os.environ.get("WHISPER_MODEL_CACHE_DIR", "/models"),
         )
     return _engine_cache
+
+
+def _load_vocabulary() -> list[str]:
+    # Read on every job so that edits apply without restarting the worker.
+    # It only improves the result: a missing or unreadable file must never
+    # cost the user the transcription.
+    path = os.environ.get("VOCABULARY_FILE")
+    if not path:
+        return []
+    try:
+        return parse_vocabulary(Path(path).read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError):
+        logger.warning("could not read vocabulary file %s", path, exc_info=True)
+        return []
 
 
 def _get_diarizer() -> SherpaDiarizer:
@@ -125,7 +142,10 @@ def transcribe_job(job_id: str) -> None:
             repo.update_job(job.id, stage="transcribing")
             engine = _get_engine(job.model)
             info, segments = engine.transcribe(
-                normalized_path, language=job.language, word_timestamps=job.diarize
+                normalized_path,
+                language=job.language,
+                word_timestamps=job.diarize,
+                vocabulary=_load_vocabulary(),
             )
             repo.update_job(job.id, duration_seconds=info.duration_seconds)
             collected: list[Segment] = []
